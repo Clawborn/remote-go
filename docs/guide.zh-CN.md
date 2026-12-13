@@ -1,3 +1,4 @@
+[English](guide.en.md) | 简体中文
 # Remote Go
 
 用 Chromecast Remote 给 Codex 口述想法和修改要求，检查执行结果，再继续迭代。做网页时，可用同一个遥控器切换、刷新和标注预览。

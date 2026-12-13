@@ -1,3 +1,4 @@
+[English](install-for-agents.en.md) | 简体中文
 # Remote Go Agent 安装指南
 
 如果安装目标是 Windows，参阅 [Windows 版安装与构建说明](../Windows/README.md)。
