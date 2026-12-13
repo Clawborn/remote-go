@@ -11,6 +11,11 @@ concurrency:
 jobs:
   macos:
     runs-on: macos-15
+    env:
+      # build.sh selects Command Line Tools when DEVELOPER_DIR is unset. Those
+      # tools reject `switch` on Bool? with `case true` / `case false` / `case nil`
+      # in Sources/Voice.swift. Xcode 26 accepts that switch.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - name: Build app (ad-hoc signed)
