@@ -1,0 +1,31 @@
+name: CI
+on:
+  push:
+    branches: [main, chore/ci]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build app (ad-hoc signed)
+        run: ./build.sh
+      - name: Self-test
+        run: '"dist/Remote Go.app/Contents/MacOS/RemoteDesk" --self-test'
+      - name: Update-check tests
+        run: |
+          xcrun swiftc -parse-as-library -swift-version 5 Sources/Updates.swift Tests/UpdatesTests.swift -o "$RUNNER_TEMP/update-tests"
+          "$RUNNER_TEMP/update-tests"
+  windows-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - run: dotnet run --project Windows/Tests/RemoteGo.Tests.csproj -c Release
