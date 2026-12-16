@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using RemoteGo;
 
@@ -53,4 +54,34 @@ var pcm = decoder.Convert([0x77], modern);
 Check(pcm.Length == 8 && BinaryPrimitives.ReadInt16LittleEndian(pcm) == 11, "ATVV ADPCM samples");
 decoder.Reset(1);
 Check(decoder.Convert([0x77,0x77], modern).Length == 16, "8kHz to 16kHz audio");
-Console.WriteLine("Remote Go checks passed: HID, profiles, macOS preset import, keyboard mappings and ATVV PCM.");
+
+var english = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(EnglishJsonPath()))
+    ?? throw new InvalidOperationException("English.json did not parse");
+foreach (var key in new[]
+{
+    "最近按键",
+    "按一下遥控器，查看 Windows 收到的按键",
+    "Windows 无法注册 HID 输入",
+    "Windows 拒绝向当前窗口发送按键",
+    "等待遥控器音频",
+    "遥控器音频格式不兼容",
+    "遥控器语音已连接",
+    "遥控器语音连接超时，正在重试",
+    "遥控器音频已中断",
+    "找不到对应的 Windows 桌面应用",
+    "读取 Windows 应用列表超时",
+    "已请求打开应用",
+    "Windows 未切换到目标窗口，请点一下任务栏图标",
+    "当前应用没有公开可识别的会话列表",
+    "会话列表为空",
+    "当前会话不支持选择",
+    "未找到 codex.exe，请确保 Codex CLI 已加入 PATH",
+    "Codex 用量暂不可用",
+    "切换鼠标模式",
+})
+    Check(english.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) && value != key, "English: " + key);
+
+Console.WriteLine("Remote Go checks passed: HID, profiles, macOS preset import, keyboard mappings, ATVV PCM and English strings.");
+
+static string EnglishJsonPath([CallerFilePath] string source = "") =>
+    Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "..", "..", "Sources", "Resources", "English.json"));
