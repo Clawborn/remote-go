@@ -2064,7 +2064,7 @@ struct DeskView: View {
         }
         guard desk.active, desk.capturing, !desk.learning else { return ui(desk.status) }
         guard desk.outputAllowed else { return ui("已接管遥控器 · 发送快捷键需要辅助功能权限") }
-        if desk.pointerModeActive { return ui("飞鼠模式 · 按返回退出") }
+        if desk.pointerModeActive { return ui("飞鼠模式 · 长按信源退出") }
         if key.hasPrefix("已聚焦") || key.hasPrefix("已打开") || key.hasPrefix("没有找到")
             || key.hasPrefix("无法打开") || key.contains("会话选择")
             || key.hasPrefix("请先打开") || key.contains("Codex 会话")
@@ -2301,6 +2301,8 @@ final class DeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             precondition(DictationShortcut.fromModifier(UInt16(kVK_Control), flags: [.control, .function]) == handsFree)
             precondition(DictationShortcut.fromModifier(UInt16(kVK_Function), flags: [.control, .function]) == handsFree)
             precondition(InterfaceLanguage.english.translate("启用 Remote Go") == "Enable Remote Go")
+            precondition(InterfaceLanguage.english.translate("飞鼠模式 · 长按信源退出") != "飞鼠模式 · 长按信源退出")
+            precondition(InterfaceLanguage.english.translate("飞鼠模式 · 长按信源退出") == "Pointer Mode · Hold Input to Exit")
             let localizedStatus: InterfaceMessage = "已切换到 \(InterfaceMessage(stringLiteral: "看视频"))"
             precondition(localizedStatus.render(.english) == "Switched to Watch Video")
             precondition(localizedStatus.render(.simplifiedChinese) == "已切换到 看视频")
