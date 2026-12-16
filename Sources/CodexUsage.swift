@@ -55,7 +55,7 @@ enum CodexUsage {
         }
     }
 
-    private static func query(_ executable: URL) throws -> [Window] {
+    static func query(_ executable: URL) throws -> [Window] {
         let process = Process()
         let input = Pipe()
         let output = Pipe()
@@ -65,6 +65,13 @@ enum CodexUsage {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try process.run()
+        // Only this write end. A process-wide SIGPIPE ignore would also cover the audio helper.
+        if fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == -1 {
+            try? input.fileHandleForWriting.close()
+            try? output.fileHandleForReading.close()
+            if process.isRunning { process.terminate() }
+            throw QueryError.unavailable
+        }
         defer {
             try? input.fileHandleForWriting.close()
             try? output.fileHandleForReading.close()

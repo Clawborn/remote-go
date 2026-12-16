@@ -2585,6 +2585,36 @@ final class DeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             precondition(ChatTarget.codex.identifiesComposer(["Ask Codex to do anything"]))
             precondition(!ChatTarget.codex.identifiesComposer(["Search chats", "Browser address"]))
             precondition(Output.mediaEvent(Action.volumeUp.mediaKey!, down: true) != nil)
+            let codexRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("remote-go-codex-\(UUID().uuidString)", isDirectory: true)
+            try! FileManager.default.createDirectory(at: codexRoot, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: codexRoot) }
+            func codexStub(_ name: String, _ script: String) -> URL {
+                let url = codexRoot.appendingPathComponent(name)
+                try! script.write(to: url, atomically: true, encoding: .utf8)
+                try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+                return url
+            }
+            let closedStdin = codexStub("closed-stdin", """
+            #!/bin/sh
+            read l
+            exec 0<&-
+            echo '{"id":0,"result":{}}'
+            sleep 2
+            """)
+            var closedStdinThrew = false
+            do { _ = try CodexUsage.query(closedStdin) } catch { closedStdinThrew = true }
+            precondition(closedStdinThrew)
+            let answered = codexStub("answered", """
+            #!/bin/sh
+            read l
+            /bin/echo '{"id":0,"result":{}}'
+            read l
+            read l
+            /bin/echo '{"id":1,"result":{"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":300}}}}'
+            """)
+            let usage = try! CodexUsage.query(answered)
+            precondition(usage.count == 1 && usage[0].usedPercent == 25 && usage[0].windowDurationMins == 300)
             print("Pointer clicks, movement and scroll holds, keyboard down/repeat/up, app overrides, presets, Switch Apps, Home tap/hold, HID, Fn and ATVV passed")
             return
         }
