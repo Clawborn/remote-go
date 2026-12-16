@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreAudio
 import SwiftUI
 import IOKit.hid
 import Carbon
@@ -2064,7 +2065,7 @@ struct DeskView: View {
         }
         guard desk.active, desk.capturing, !desk.learning else { return ui(desk.status) }
         guard desk.outputAllowed else { return ui("已接管遥控器 · 发送快捷键需要辅助功能权限") }
-        if desk.pointerModeActive { return ui("飞鼠模式 · 按返回退出") }
+        if desk.pointerModeActive { return ui("飞鼠模式 · 长按信源退出") }
         if key.hasPrefix("已聚焦") || key.hasPrefix("已打开") || key.hasPrefix("没有找到")
             || key.hasPrefix("无法打开") || key.contains("会话选择")
             || key.hasPrefix("请先打开") || key.contains("Codex 会话")
@@ -2301,6 +2302,8 @@ final class DeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             precondition(DictationShortcut.fromModifier(UInt16(kVK_Control), flags: [.control, .function]) == handsFree)
             precondition(DictationShortcut.fromModifier(UInt16(kVK_Function), flags: [.control, .function]) == handsFree)
             precondition(InterfaceLanguage.english.translate("启用 Remote Go") == "Enable Remote Go")
+            precondition(InterfaceLanguage.english.translate("飞鼠模式 · 长按信源退出") != "飞鼠模式 · 长按信源退出")
+            precondition(InterfaceLanguage.english.translate("飞鼠模式 · 长按信源退出") == "Pointer Mode · Hold Input to Exit")
             let localizedStatus: InterfaceMessage = "已切换到 \(InterfaceMessage(stringLiteral: "看视频"))"
             precondition(localizedStatus.render(.english) == "Switched to Watch Video")
             precondition(localizedStatus.render(.simplifiedChinese) == "已切换到 看视频")
@@ -2585,6 +2588,54 @@ final class DeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             precondition(ChatTarget.codex.identifiesComposer(["Ask Codex to do anything"]))
             precondition(!ChatTarget.codex.identifiesComposer(["Search chats", "Browser address"]))
             precondition(Output.mediaEvent(Action.volumeUp.mediaKey!, down: true) != nil)
+            let codexRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("remote-go-codex-\(UUID().uuidString)", isDirectory: true)
+            try! FileManager.default.createDirectory(at: codexRoot, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: codexRoot) }
+            func codexStub(_ name: String, _ script: String) -> URL {
+                let url = codexRoot.appendingPathComponent(name)
+                try! script.write(to: url, atomically: true, encoding: .utf8)
+                try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+                return url
+            }
+            let closedStdin = codexStub("closed-stdin", """
+            #!/bin/sh
+            read l
+            exec 0<&-
+            echo '{"id":0,"result":{}}'
+            sleep 2
+            """)
+            var closedStdinThrew = false
+            do { _ = try CodexUsage.query(closedStdin) } catch { closedStdinThrew = true }
+            precondition(closedStdinThrew)
+            let answered = codexStub("answered", """
+            #!/bin/sh
+            read l
+            /bin/echo '{"id":0,"result":{}}'
+            read l
+            read l
+            /bin/echo '{"id":1,"result":{"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":300}}}}'
+            """)
+            let usage = try! CodexUsage.query(answered)
+            precondition(usage.count == 1 && usage[0].usedPercent == 25 && usage[0].windowDurationMins == 300)
+            func mic(_ id: AudioDeviceID, _ uid: String, _ name: String, _ transport: UInt32,
+                     _ hasInput: Bool = true) -> MicrophoneDevices.InputDevice {
+                .init(id: id, uid: uid, name: name, transport: transport, hasInput: hasInput)
+            }
+            let usb = kAudioDeviceTransportTypeUSB
+            let remoteGo = mic(1, MicrophoneDevices.remoteGoMicUID, "Remote Go Mic", kAudioDeviceTransportTypeVirtual)
+            let usbMic = mic(2, "USB-Mic-UID", "USB Microphone", usb)
+            let builtIn = mic(3, "BuiltInMicrophoneDevice", "MacBook Pro Microphone", kAudioDeviceTransportTypeBuiltIn)
+            let headset = mic(4, "BT-Headset", "Headset", kAudioDeviceTransportTypeBluetooth)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 1, devices: [remoteGo, usbMic]) == 2)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 3, devices: [usbMic, builtIn]) == 3)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 4, devices: [usbMic, headset]) == 4)
+            let blackHole = mic(5, MicrophoneDevices.blackHoleUID, "BlackHole 2ch", kAudioDeviceTransportTypeVirtual)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 5, devices: [blackHole, remoteGo]) == nil)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 99, devices: [remoteGo, builtIn]) == 3)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: nil, devices: [remoteGo, builtIn]) == 3)
+            let remoteGoUSB = mic(1, MicrophoneDevices.remoteGoMicUID, "Remote Go Mic", usb)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 1, devices: [remoteGoUSB, usbMic]) == 2)
             print("Pointer clicks, movement and scroll holds, keyboard down/repeat/up, app overrides, presets, Switch Apps, Home tap/hold, HID, Fn and ATVV passed")
             return
         }

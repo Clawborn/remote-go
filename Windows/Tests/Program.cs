@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using RemoteGo;
 
@@ -37,9 +38,26 @@ try
     var imported = PresetFile.Read(file);
     Check(imported.Rules[0].Stroke is { Key: 13 }, "import macOS preset");
     Check(imported.AppRules["com.openai.codex"][0].Id == ButtonId.Plus, "import app override");
+    Check(imported.AppsToRegister(Settings.Apps).Count == 0, "built-in apps stay registered");
     File.WriteAllText(file, JsonSerializer.Serialize(imported with { Version = 2 }, Settings.Json));
     try { _ = PresetFile.Read(file); throw new InvalidOperationException("accepted unknown format version"); }
     catch (InvalidDataException) { }
+    File.WriteAllText(file, """
+        {"format":"remote-go-preset","version":1,"name":"appRules only",
+        "applications":[{"id":"com.example.named","name":"Named App"}],
+        "rules":[{"id":{"page":12,"usage":65},"name":"确定","action":"向上","keyCode":53,"modifiers":0,"codexOnly":false}],
+        "appRules":{
+        "com.example.already":[{"id":{"page":12,"usage":66},"name":"向上","action":"向上","keyCode":53,"modifiers":0,"codexOnly":false}],
+        "com.example.named":[{"id":{"page":12,"usage":67},"name":"向下","action":"向下","keyCode":53,"modifiers":0,"codexOnly":false}],
+        "com.example.orphan":[{"id":{"page":12,"usage":68},"name":"向左","action":"向左","keyCode":53,"modifiers":0,"codexOnly":false}],
+        "com.openai.codex":[{"id":{"page":12,"usage":233},"name":"音量 +","action":"上一个 Codex 会话","keyCode":53,"modifiers":0,"codexOnly":false}]}}
+        """);
+    var partial = PresetFile.Read(file);
+    var registered = partial.AppsToRegister(Settings.Apps.Concat([new AppEntry("com.example.already", "Already")]));
+    Check(registered.Select(app => (app.Id, app.Name)).SequenceEqual([
+        ("com.example.named", "Named App"),
+        ("com.example.orphan", "com.example.orphan"),
+    ]), "register appRules apps missing from applications");
 }
 finally { if (Directory.Exists(path)) Directory.Delete(path, true); }
 
@@ -53,4 +71,34 @@ var pcm = decoder.Convert([0x77], modern);
 Check(pcm.Length == 8 && BinaryPrimitives.ReadInt16LittleEndian(pcm) == 11, "ATVV ADPCM samples");
 decoder.Reset(1);
 Check(decoder.Convert([0x77,0x77], modern).Length == 16, "8kHz to 16kHz audio");
-Console.WriteLine("Remote Go checks passed: HID, profiles, macOS preset import, keyboard mappings and ATVV PCM.");
+
+var english = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(EnglishJsonPath()))
+    ?? throw new InvalidOperationException("English.json did not parse");
+foreach (var key in new[]
+{
+    "最近按键",
+    "按一下遥控器，查看 Windows 收到的按键",
+    "Windows 无法注册 HID 输入",
+    "Windows 拒绝向当前窗口发送按键",
+    "等待遥控器音频",
+    "遥控器音频格式不兼容",
+    "遥控器语音已连接",
+    "遥控器语音连接超时，正在重试",
+    "遥控器音频已中断",
+    "找不到对应的 Windows 桌面应用",
+    "读取 Windows 应用列表超时",
+    "已请求打开应用",
+    "Windows 未切换到目标窗口，请点一下任务栏图标",
+    "当前应用没有公开可识别的会话列表",
+    "会话列表为空",
+    "当前会话不支持选择",
+    "未找到 codex.exe，请确保 Codex CLI 已加入 PATH",
+    "Codex 用量暂不可用",
+    "切换鼠标模式",
+})
+    Check(english.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) && value != key, "English: " + key);
+
+Console.WriteLine("Remote Go checks passed: HID, profiles, macOS preset import, keyboard mappings, ATVV PCM, English strings and appRules registration.");
+
+static string EnglishJsonPath([CallerFilePath] string source = "") =>
+    Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "..", "..", "Sources", "Resources", "English.json"));
