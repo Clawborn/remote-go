@@ -195,6 +195,17 @@ internal sealed record PresetFile(string Format, int Version, string Name, List<
         return value;
     }
 
+    internal List<AppEntry> AppsToRegister(IEnumerable<AppEntry> known)
+    {
+        var names = Applications.ToDictionary(app => app.Id, app => app.Name);
+        var knownIds = known.Select(item => item.Id).ToHashSet();
+        return AppRules.Keys
+            .Where(id => !knownIds.Contains(id))
+            .OrderBy(id => id, StringComparer.Ordinal)
+            .Select(id => new AppEntry(id, names.GetValueOrDefault(id) ?? id))
+            .ToList();
+    }
+
     private static bool ValidId(string text) => text.Length is > 0 and <= 255
         && text.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.');
     private static bool ValidRules(List<Rule>? rules) => rules is not null && rules.Count <= 256

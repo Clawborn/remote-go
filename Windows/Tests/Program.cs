@@ -38,9 +38,26 @@ try
     var imported = PresetFile.Read(file);
     Check(imported.Rules[0].Stroke is { Key: 13 }, "import macOS preset");
     Check(imported.AppRules["com.openai.codex"][0].Id == ButtonId.Plus, "import app override");
+    Check(imported.AppsToRegister(Settings.Apps).Count == 0, "built-in apps stay registered");
     File.WriteAllText(file, JsonSerializer.Serialize(imported with { Version = 2 }, Settings.Json));
     try { _ = PresetFile.Read(file); throw new InvalidOperationException("accepted unknown format version"); }
     catch (InvalidDataException) { }
+    File.WriteAllText(file, """
+        {"format":"remote-go-preset","version":1,"name":"appRules only",
+        "applications":[{"id":"com.example.named","name":"Named App"}],
+        "rules":[{"id":{"page":12,"usage":65},"name":"确定","action":"向上","keyCode":53,"modifiers":0,"codexOnly":false}],
+        "appRules":{
+        "com.example.already":[{"id":{"page":12,"usage":66},"name":"向上","action":"向上","keyCode":53,"modifiers":0,"codexOnly":false}],
+        "com.example.named":[{"id":{"page":12,"usage":67},"name":"向下","action":"向下","keyCode":53,"modifiers":0,"codexOnly":false}],
+        "com.example.orphan":[{"id":{"page":12,"usage":68},"name":"向左","action":"向左","keyCode":53,"modifiers":0,"codexOnly":false}],
+        "com.openai.codex":[{"id":{"page":12,"usage":233},"name":"音量 +","action":"上一个 Codex 会话","keyCode":53,"modifiers":0,"codexOnly":false}]}}
+        """);
+    var partial = PresetFile.Read(file);
+    var registered = partial.AppsToRegister(Settings.Apps.Concat([new AppEntry("com.example.already", "Already")]));
+    Check(registered.Select(app => (app.Id, app.Name)).SequenceEqual([
+        ("com.example.named", "Named App"),
+        ("com.example.orphan", "com.example.orphan"),
+    ]), "register appRules apps missing from applications");
 }
 finally { if (Directory.Exists(path)) Directory.Delete(path, true); }
 
@@ -81,7 +98,7 @@ foreach (var key in new[]
 })
     Check(english.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) && value != key, "English: " + key);
 
-Console.WriteLine("Remote Go checks passed: HID, profiles, macOS preset import, keyboard mappings, ATVV PCM and English strings.");
+Console.WriteLine("Remote Go checks passed: HID, profiles, macOS preset import, keyboard mappings, ATVV PCM, English strings and appRules registration.");
 
 static string EnglishJsonPath([CallerFilePath] string source = "") =>
     Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "..", "..", "Sources", "Resources", "English.json"));
