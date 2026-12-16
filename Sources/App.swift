@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreAudio
 import SwiftUI
 import IOKit.hid
 import Carbon
