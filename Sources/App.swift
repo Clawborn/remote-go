@@ -2615,6 +2615,24 @@ final class DeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             """)
             let usage = try! CodexUsage.query(answered)
             precondition(usage.count == 1 && usage[0].usedPercent == 25 && usage[0].windowDurationMins == 300)
+            func mic(_ id: AudioDeviceID, _ uid: String, _ name: String, _ transport: UInt32,
+                     _ hasInput: Bool = true) -> MicrophoneDevices.InputDevice {
+                .init(id: id, uid: uid, name: name, transport: transport, hasInput: hasInput)
+            }
+            let usb = kAudioDeviceTransportTypeUSB
+            let remoteGo = mic(1, MicrophoneDevices.remoteGoMicUID, "Remote Go Mic", kAudioDeviceTransportTypeVirtual)
+            let usbMic = mic(2, "USB-Mic-UID", "USB Microphone", usb)
+            let builtIn = mic(3, "BuiltInMicrophoneDevice", "MacBook Pro Microphone", kAudioDeviceTransportTypeBuiltIn)
+            let headset = mic(4, "BT-Headset", "Headset", kAudioDeviceTransportTypeBluetooth)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 1, devices: [remoteGo, usbMic]) == 2)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 3, devices: [usbMic, builtIn]) == 3)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 4, devices: [usbMic, headset]) == 4)
+            let blackHole = mic(5, MicrophoneDevices.blackHoleUID, "BlackHole 2ch", kAudioDeviceTransportTypeVirtual)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 5, devices: [blackHole, remoteGo]) == nil)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 99, devices: [remoteGo, builtIn]) == 3)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: nil, devices: [remoteGo, builtIn]) == 3)
+            let remoteGoUSB = mic(1, MicrophoneDevices.remoteGoMicUID, "Remote Go Mic", usb)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 1, devices: [remoteGoUSB, usbMic]) == 2)
             print("Pointer clicks, movement and scroll holds, keyboard down/repeat/up, app overrides, presets, Switch Apps, Home tap/hold, HID, Fn and ATVV passed")
             return
         }
