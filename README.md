@@ -1,3 +1,4 @@
+[English](README.en.md) | 简体中文
 <div align="center">
   <img src="docs/images/remote-go.png" alt="Remote Go 图标" width="96">
   <h1>Remote Go</h1>
