@@ -28,7 +28,49 @@ enum MicrophoneDevices {
     static let blackHoleUID = "BlackHole2ch_UID"
     static let remoteGoMicUID = "RemoteGoMic_UID"
     static var loopback: AudioDeviceID? { device(uid: blackHoleUID) }
-    static var computer: AudioDeviceID? { device(uid: "BuiltInMicrophoneDevice") }
+
+    struct InputDevice: Equatable {
+        let id: AudioDeviceID
+        let uid: String
+        let name: String
+        let transport: UInt32
+        let hasInput: Bool
+    }
+
+    static func chooseComputerInput(defaultInput: AudioDeviceID?, devices: [InputDevice],
+                                    excludedUIDs: Set<String> = []) -> AudioDeviceID? {
+        func blocked(_ device: InputDevice) -> Bool {
+            excludedUIDs.contains(device.uid) || device.uid == remoteGoMicUID || device.uid == blackHoleUID
+                || ["BlackHole", "vRemoteDr", "SayAll", "MiRemoteV"].contains { device.name.hasPrefix($0) }
+                || device.transport == kAudioDeviceTransportTypeVirtual
+        }
+        if let defaultInput, let device = devices.first(where: { $0.id == defaultInput }),
+           device.hasInput, !blocked(device) {
+            return device.id
+        }
+        if let physical = devices.first(where: {
+            $0.hasInput && $0.transport != kAudioDeviceTransportTypeVirtual
+                && $0.transport != kAudioDeviceTransportTypeAggregate && !blocked($0)
+        }) {
+            return physical.id
+        }
+        return devices.first { $0.uid == "BuiltInMicrophoneDevice" && $0.hasInput }?.id
+    }
+
+    static var computer: AudioDeviceID? {
+        let devices = objectIDs(system, selector: kAudioHardwarePropertyDevices).compactMap { id -> InputDevice? in
+            guard let uid = stringProperty(id, selector: kAudioDevicePropertyDeviceUID) else { return nil }
+            return InputDevice(id: id, uid: uid,
+                               name: stringProperty(id, selector: kAudioObjectPropertyName) ?? "",
+                               transport: uint32Property(id, selector: kAudioDevicePropertyTransportType) ?? 0,
+                               hasInput: !objectIDs(id, selector: kAudioDevicePropertyStreams,
+                                                    scope: kAudioObjectPropertyScopeInput).isEmpty)
+        }
+        let fallback = uint32Property(system, selector: kAudioHardwarePropertyDefaultInputDevice)
+        let defaultInput = fallback.flatMap { $0 == kAudioObjectUnknown ? nil : $0 }
+        return chooseComputerInput(defaultInput: defaultInput, devices: devices)
+    }
+
     private static let system = AudioObjectID(kAudioObjectSystemObject)
 
     struct Loopback: Identifiable, Equatable {
