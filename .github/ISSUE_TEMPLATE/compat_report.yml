@@ -1,0 +1,50 @@
+name: Compatibility report
+description: Tell us which remote / firmware / OS combination works (or doesn't). Results go into docs/compatibility.md.
+body:
+  - type: markdown
+    attributes:
+      value: "Thanks! One report per remote + OS combination. Passing results are just as useful as failing ones."
+  - type: input
+    id: version
+    attributes: { label: Remote Go version or commit, placeholder: "1.5.32" }
+    validations: { required: true }
+  - type: dropdown
+    id: platform
+    attributes: { label: Platform, options: [macOS, Windows (preview)] }
+    validations: { required: true }
+  - type: input
+    id: os
+    attributes: { label: OS version and chip, placeholder: "macOS 15.5, Apple M2" }
+    validations: { required: true }
+  - type: input
+    id: remote
+    attributes: { label: Remote model, placeholder: "Google TV Streamer voice remote (G9N9N)" }
+    validations: { required: true }
+  - type: input
+    id: firmware
+    attributes: { label: Remote firmware, description: "If you know it (shown on the TV under Settings > Remotes & Accessories).", placeholder: "26.5 / unknown" }
+  - type: dropdown
+    id: hold20
+    attributes: { label: Hold-to-talk for 20 s keeps streaming, options: [pass, fail, not tested] }
+    validations: { required: true }
+  - type: dropdown
+    id: hold70
+    attributes: { label: Hold-to-talk for 70 s keeps streaming, options: [pass, fail, not tested] }
+    validations: { required: true }
+  - type: dropdown
+    id: doubletap
+    attributes: { label: Quick double-tap on the voice key does not disconnect, options: [pass, fail, not tested] }
+    validations: { required: true }
+  - type: dropdown
+    id: repeat
+    attributes: { label: A single press on a repeating key fires exactly once, options: [pass, fail, not tested] }
+    validations: { required: true }
+  - type: input
+    id: shortcut
+    attributes: { label: "Modifier shortcut delivery (e.g. Ctrl+Shift+J to an input method, pressed 10 times)", placeholder: "10/10, target app: Doubao" }
+  - type: textarea
+    id: selftest
+    attributes: { label: Self-test output, description: 'macOS: run "Remote Go.app/Contents/MacOS/RemoteDesk" --self-test and paste the output.', render: text }
+  - type: textarea
+    id: notes
+    attributes: { label: Notes }
