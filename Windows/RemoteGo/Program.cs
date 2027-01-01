@@ -404,8 +404,7 @@ internal sealed class Desk : Form
                 $"{value.AppRules.Count} {B("套应用映射", "app overrides")}";
             if (MessageBox.Show(this, summary, B("导入为新预设", "Import as new preset"),
                 MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-            foreach (var entry in value.Applications)
-                if (!Settings.Apps.Concat(settings.CustomApps).Any(item => item.Id == entry.Id)) settings.CustomApps.Add(entry);
+            settings.CustomApps.AddRange(value.AppsToRegister(Settings.Apps.Concat(settings.CustomApps)));
             AddPreset(value.Name, value.Rules, value.AppRules);
         }
         catch (Exception error) { Report(error.Message); }
