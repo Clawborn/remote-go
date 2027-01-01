@@ -44,17 +44,17 @@ enum MicrophoneDevices {
                 || ["BlackHole", "vRemoteDr", "SayAll", "MiRemoteV"].contains { device.name.hasPrefix($0) }
                 || device.transport == kAudioDeviceTransportTypeVirtual
         }
+        // A connected headset must not take over from the built-in microphone.
+        if let builtIn = devices.first(where: { $0.uid == "BuiltInMicrophoneDevice" && $0.hasInput }) {
+            return builtIn.id
+        }
         if let defaultInput, let device = devices.first(where: { $0.id == defaultInput }),
            device.hasInput, !blocked(device) {
             return device.id
         }
-        if let physical = devices.first(where: {
-            $0.hasInput && $0.transport != kAudioDeviceTransportTypeVirtual
-                && $0.transport != kAudioDeviceTransportTypeAggregate && !blocked($0)
-        }) {
-            return physical.id
-        }
-        return devices.first { $0.uid == "BuiltInMicrophoneDevice" && $0.hasInput }?.id
+        return devices.first {
+            $0.hasInput && $0.transport != kAudioDeviceTransportTypeAggregate && !blocked($0)
+        }?.id
     }
 
     static var computer: AudioDeviceID? {

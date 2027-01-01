@@ -2630,6 +2630,7 @@ final class DeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 1, devices: [remoteGo, usbMic]) == 2)
             precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 3, devices: [usbMic, builtIn]) == 3)
             precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 4, devices: [usbMic, headset]) == 4)
+            precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 4, devices: [usbMic, headset, builtIn]) == 3)
             let blackHole = mic(5, MicrophoneDevices.blackHoleUID, "BlackHole 2ch", kAudioDeviceTransportTypeVirtual)
             precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 5, devices: [blackHole, remoteGo]) == nil)
             precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 99, devices: [remoteGo, builtIn]) == 3)
