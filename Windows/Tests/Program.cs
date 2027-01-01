@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using RemoteGo;
 
 static void Check(bool condition, string test)
@@ -10,12 +11,54 @@ static void Check(bool condition, string test)
 
 Check(RemoteButtons.DecodeReport([1,3,7])!.SequenceEqual([ButtonId.Up, ButtonId.Ok]), "Chromecast HID keys");
 Check(RemoteButtons.DecodeReport([3,3])!.SequenceEqual([ButtonId.Up]), "duplicate selectors");
+Check(RemoteButtons.DecodeReport([1,7])!.SequenceEqual([ButtonId.Ok]), "one-byte selector");
+Check(RemoteButtons.DecodeReport([1,0]) is { Length: 0 }, "one-byte release");
+Check(RemoteButtons.DecodeReport([0,0x11,0,0,0,0,0,0,0])!.SequenceEqual([ButtonId.Source]), "eight-byte selector without report ID");
+Check(RemoteButtons.DecodeReport([2,0x24,0x02])!.SequenceEqual([ButtonId.Back]), "consumer usage report");
+Check(RemoteButtons.DecodeReport([2,0x89,0x01,0])!.SequenceEqual([ButtonId.Source]), "alternate Input usage");
+Check(RemoteButtons.DecodeReport([2,0,0]) is { Length: 0 }, "consumer usage release");
 Check(RemoteButtons.DecodeReport([1,0,0,0]) is { Length: 0 }, "padded release report");
 Check(RemoteButtons.DecodeReport([2,3,0]) is null, "unrelated report ID");
 Check(RemoteButtons.DecodeReport([1,255,0]) is null, "invalid selector");
 var settings = new Settings();
 Check(settings.Active.Get(ButtonId.Ok).Stroke is { Key: 13 }, "Return mapping");
 Check(settings.Active.Get(ButtonId.Plus, Settings.Apps[0].Id).Action == Actions.Previous, "Codex override");
+Check(settings.Active.Active(ButtonId.Plus, null) is null, "volume stays free outside Codex");
+var codexOnly = new Rule(ButtonId.Plus, "", Actions.Reload, CodexOnly: true);
+Check(codexOnly.AppliesTo(Settings.Codex) && !codexOnly.AppliesTo(Settings.Claude), "Codex-only rule from macOS");
+var edited = new Settings().Active;
+edited.Remove(ButtonId.Plus, Settings.Codex);
+Check(edited.Override(ButtonId.Plus, Settings.Codex) is null, "remove app override");
+edited.Set(edited.Get(ButtonId.Ok) with { Action = Actions.None }, null);
+Check(edited.Get(ButtonId.Ok).Action == Actions.None && edited.Rules.All(rule => rule.Id != ButtonId.Ok), "clear mapping");
+Check(Actions.All.Distinct().Count() == Actions.All.Length, "actions listed once");
+Check(settings.HomePresets.Destination(Settings.CodingId) == Settings.VideoId, "Home switches preset");
+Check(new HomeSwitch(true, "gone", "gone").Resolve(settings.Presets) is { FirstId: Settings.CodingId, SecondId: Settings.VideoId }, "Home preset fallback");
+
+Check(Gestures.PointerSpeed(160) == 125 && Gestures.PointerSpeed(5000) == 1100, "pointer speed");
+Check(Gestures.Clamp((5, 5), (-20, 50), [(0, 0, 100, 100)]) == (0, 50), "pointer stays on screen");
+Check(Gestures.Clamp((99, 5), (120, 5), [(0, 0, 100, 100), (100, 0, 200, 100)]) == (120, 5), "pointer crosses screens");
+Check(Gestures.MoveSelection(ButtonId.Down, 1, 7, 5) == 6 && Gestures.MoveSelection(ButtonId.Left, 0, 7, 5) == 6
+    && Gestures.MoveSelection(ButtonId.Up, 1, 7, 5) == 1, "app switcher moves");
+
+static Shortcut? Record(params (ushort Key, bool Down)[] keys)
+{
+    var builder = new ChordBuilder();
+    foreach (var (key, down) in keys) if (builder.Add(key, down, out var chord)) return chord;
+    throw new InvalidOperationException("chord did not finish");
+}
+Check(Record((0x5b, true), ('H', true)) == new Shortcut('H', KeyMods.Windows), "record Win + H");
+Check(Record((0xa5, true), (0xa5, false)) == new Shortcut(0xa5), "record Right Alt");
+Check(Record((0xa2, true), (0x5b, true), (0x5b, false), (0xa2, false)) == new Shortcut(0x5b, KeyMods.Control), "record Ctrl + Win");
+Check(Record((0x1b, true)) is null, "Esc cancels");
+Check(Keys.Format(new('P', KeyMods.Control | KeyMods.Shift)) == "Ctrl + Shift + P" && Keys.Format(new(0xa5)) == "Right Alt", "shortcut labels");
+
+const string releases = """
+    [{"tag_name":"v1.7.0","html_url":"https://github.com/Clawborn/remote-go/releases/tag/v1.7.0","draft":false,"prerelease":false,"assets":[{"name":"Remote-Go-1.7.0.zip"}]},
+     {"tag_name":"v1.6.1","html_url":"https://github.com/Clawborn/remote-go/releases/tag/v1.6.1","draft":false,"prerelease":false,"body":"n","assets":[{"name":"Remote-Go-1.6.1-win-x64.zip"}]},
+     {"tag_name":"windows-preview-1","html_url":"https://github.com/Clawborn/remote-go/releases/tag/windows-preview-1","draft":false,"prerelease":true,"assets":[{"name":"win-x64.zip"}]}]
+    """;
+Check(Updates.Pick(releases, "x64")?.Tag == "v1.6.1" && Updates.Pick(releases, "arm64") is null, "only offer releases with a Windows download");
 Check(settings.Active.Get(ButtonId.Netflix).Action == Actions.Claude, "Agent launch");
 Check(settings.Presets[1].Get(ButtonId.Netflix).Action == Actions.Captions, "Video captions");
 Check(MacKeys.Translate(15, 1 << 20) == new Shortcut('R', KeyMods.Control), "cross-platform shortcut");
@@ -28,6 +71,12 @@ try
     settings.Active.Set(custom, null);
     settings.Save(config);
     Check(Settings.Load(config).Active.Get(ButtonId.Up).Stroke == custom.Stroke, "settings round trip");
+    File.WriteAllText(config, """{"presets":[{"id":"mine","name":"Mine","rules":[],"appRules":{}},null,{"id":"bad","name":"Bad"}],"activeId":"bad","customApps":null,"home":null}""");
+    var repaired = Settings.Load(config);
+    Check(repaired.Presets.Select(preset => preset.Id).SequenceEqual(["mine", Settings.CodingId, Settings.VideoId])
+        && repaired.Active.Id == "mine" && repaired.CustomApps.Count == 0 && File.Exists(config + ".unreadable"), "repair damaged settings");
+    File.WriteAllText(config, "{oops");
+    Check(Settings.Load(config).Presets.Count == 2 && File.ReadAllText(config + ".unreadable") == "{oops", "keep unreadable settings");
     var file = Path.Combine(path, "fixture.remote-go.json");
     File.WriteAllText(file, """
         {"format":"remote-go-preset","version":1,"name":"macOS fixture",
@@ -74,29 +123,15 @@ Check(decoder.Convert([0x77,0x77], modern).Length == 16, "8kHz to 16kHz audio");
 
 var english = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(EnglishJsonPath()))
     ?? throw new InvalidOperationException("English.json did not parse");
-foreach (var key in new[]
-{
-    "最近按键",
-    "按一下遥控器，查看 Windows 收到的按键",
-    "Windows 无法注册 HID 输入",
-    "Windows 拒绝向当前窗口发送按键",
-    "等待遥控器音频",
-    "遥控器音频格式不兼容",
-    "遥控器语音已连接",
-    "遥控器语音连接超时，正在重试",
-    "遥控器音频已中断",
-    "找不到对应的 Windows 桌面应用",
-    "读取 Windows 应用列表超时",
-    "已请求打开应用",
-    "Windows 未切换到目标窗口，请点一下任务栏图标",
-    "当前应用没有公开可识别的会话列表",
-    "会话列表为空",
-    "当前会话不支持选择",
-    "未找到 codex.exe，请确保 Codex CLI 已加入 PATH",
-    "Codex 用量暂不可用",
-    "切换鼠标模式",
-})
-    Check(english.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) && value != key, "English: " + key);
+var sources = Path.Combine(Path.GetDirectoryName(EnglishJsonPath())!, "..", "..", "Windows", "RemoteGo");
+foreach (var source in Directory.GetFiles(sources, "*.cs").Where(name => !name.EndsWith("SelfTest.cs")))
+    foreach (Match literal in Regex.Matches(File.ReadAllText(source), "\"([^\"\\\\\\n]*[\u4e00-\u9fff][^\"\\\\\\n]*)\""))
+    {
+        var text = literal.Groups[1].Value;
+        if ("豆包工作 简体中文 写一条消息 输入消息 发送消息 提示词 会话 对话历史".Split(' ').Contains(text)) continue;
+        Check(english.TryGetValue(text, out var value) && !string.IsNullOrWhiteSpace(value), $"English in {Path.GetFileName(source)}: {text}");
+        Check(text.Split("%@").Length == value!.Split("%@").Length, "English arguments: " + text);
+    }
 
 Console.WriteLine("Remote Go checks passed: HID, profiles, macOS preset import, keyboard mappings, ATVV PCM, English strings and appRules registration.");
 

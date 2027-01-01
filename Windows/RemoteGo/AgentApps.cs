@@ -19,13 +19,6 @@ internal sealed class AgentApps
 
     internal static string? ForegroundApp => KeyFor(WindowProcess(GetForegroundWindow()));
 
-    internal static AppEntry? ForegroundApplication()
-    {
-        var process = WindowProcess(GetForegroundWindow());
-        var id = KeyFor(process);
-        return id == null || process == null ? null : new(id, process);
-    }
-
     internal string? Run(string action, string? foreground)
     {
         var codex = Settings.Apps[0].Id;
@@ -83,11 +76,17 @@ internal sealed class AgentApps
         if (window == 0) return "已请求打开应用";
         if (GetForegroundWindow() != window)
         {
-            ShowWindowAsync(window, 9);
-            if (!SetForegroundWindow(window)) return "Windows 未切换到目标窗口，请点一下任务栏图标";
+            if (!Bring(window)) return "Windows 未切换到目标窗口，请点一下任务栏图标";
         }
         FocusComposer(window);
         return null;
+    }
+
+    internal static bool Bring(nint window)
+    {
+        if (IsIconic(window)) ShowWindowAsync(window, 9);
+        Output.ClaimForeground();
+        return SetForegroundWindow(window);
     }
 
     private string? Navigate(string origin, int direction, bool cycle)
@@ -215,22 +214,23 @@ internal sealed class AgentApps
     [DllImport("user32.dll")] private static extern nint GetWindow(nint window, uint command);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint window, int command);
 }
 
 internal static class CodexUsage
 {
-    internal static async Task<string> Read()
+    internal static async Task<Message[]> Read()
     {
-        var executable = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
-            .Select(directory => Path.Combine(directory.Trim('"'), "codex.exe")).FirstOrDefault(File.Exists);
-        if (executable == null) throw new IOException("未找到 codex.exe，请确保 Codex CLI 已加入 PATH");
-        using var process = Process.Start(new ProcessStartInfo(executable)
+        var folders = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator).Select(path => path.Trim('"')).ToArray();
+        // npm installs a codex.cmd wrapper, and the standalone build is codex.exe.
+        var executable = new[] { "codex.exe", "codex.cmd" }.SelectMany(name => folders.Select(folder => Path.Combine(folder, name)))
+            .FirstOrDefault(File.Exists) ?? throw new IOException("未找到 codex.exe，请确保 Codex CLI 已加入 PATH");
+        using var process = Process.Start(new ProcessStartInfo(executable, "app-server --listen stdio://")
         {
-            ArgumentList = { "app-server", "--listen", "stdio://" },
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
-        }) ?? throw new IOException("Codex CLI did not start.");
+        }) ?? throw new IOException("Codex 用量暂不可用");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(7));
         try
         {
@@ -252,20 +252,26 @@ internal static class CodexUsage
                 var limits = result.TryGetProperty("rateLimitsByLimitId", out var group)
                     && group.ValueKind == JsonValueKind.Object && group.TryGetProperty("codex", out var codex)
                     ? codex : result.GetProperty("rateLimits");
-                var periods = new List<string>();
+                var periods = new List<Message>();
                 foreach (var key in new[] { "primary", "secondary" })
                 {
                     if (!limits.TryGetProperty(key, out var value) || value.ValueKind != JsonValueKind.Object) continue;
                     var remain = Math.Round(Math.Clamp(100 - value.GetProperty("usedPercent").GetDouble(), 0, 100));
-                    var reset = value.TryGetProperty("resetsAt", out var timestamp) && timestamp.TryGetInt64(out var epoch)
-                        ? $" · {DateTimeOffset.FromUnixTimeSeconds(epoch).ToLocalTime():g}" : "";
-                    periods.Add($"{remain}% remaining{reset}");
+                    var minutes = value.TryGetProperty("windowDurationMins", out var length) && length.TryGetInt32(out var number) ? number : 0;
+                    var period = minutes switch
+                    {
+                        300 => Strings.Text("5 小时"), 10080 => Strings.Text("每周"),
+                        > 0 => Strings.Text("%@ 分钟", $"{minutes}"), _ => Strings.Text("当前周期")
+                    };
+                    periods.Add(value.TryGetProperty("resetsAt", out var timestamp) && timestamp.TryGetInt64(out var epoch)
+                        ? new("%@剩余 %@% · %@ 重置", period, $"{remain}", $"{DateTimeOffset.FromUnixTimeSeconds(epoch).ToLocalTime():g}")
+                        : new("%@剩余 %@%", period, $"{remain}"));
                 }
-                if (periods.Count > 0) return string.Join("  /  ", periods);
+                if (periods.Count > 0) return [.. periods];
                 break;
             }
             throw new IOException("Codex 用量暂不可用");
         }
-        finally { if (!process.HasExited) process.Kill(); }
+        finally { if (!process.HasExited) process.Kill(true); }
     }
 }

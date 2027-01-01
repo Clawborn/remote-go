@@ -9,55 +9,165 @@ using Windows.Storage.Streams;
 
 namespace RemoteGo;
 
+/// Feeds the loopback device that dictation apps use as their microphone.
+/// The remote's audio goes first. While another app listens and the remote is silent, the PC microphone is passed on,
+/// so the same dictation app keeps working from the keyboard.
 internal sealed class VoiceOutput : IDisposable
 {
+    internal enum Source { None, Remote, Computer }
+    private static readonly string[] LoopbackNames = ["CABLE Input", "Remote Go Mic", "VB-Audio", "Virtual Cable", "VoiceMeeter Input"];
+    private readonly BufferedWaveProvider remote = new(new WaveFormat(16000, 16, 1))
+        { BufferDuration = TimeSpan.FromSeconds(2), DiscardOnBufferOverflow = true };
+    private readonly Thread worker;
+    private readonly AutoResetEvent wake = new(false);
+    private volatile string? device;
+    private volatile bool remoteWanted, disposed;
     private WasapiOut? player;
-    private BufferedWaveProvider? buffer;
-    private MMDevice? destination;
-    internal bool Active => player != null;
+    private WasapiCapture? microphone;
+    private Source route;
+    private string? routeDevice;
+    private long retryAt;
+    internal event Action<Source, string?>? Changed;
 
-    internal static AppEntry[] Devices()
+    internal VoiceOutput()
     {
-        using var enumerator = new MMDeviceEnumerator();
-        return enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active)
-            .Select(device =>
-            {
-                using (device) return new AppEntry(device.ID, device.FriendlyName);
-            }).ToArray();
+        worker = new(Run) { IsBackground = true, Name = "Remote Go audio" };
+        worker.Start();
     }
 
-    internal void Start(string device)
+    internal string? Device { get => device; set { device = value; wake.Set(); } }
+
+    internal bool RemoteActive
     {
-        Dispose();
-        using var enumerator = new MMDeviceEnumerator();
-        destination = enumerator.GetDevice(device);
-        try
+        get => remoteWanted;
+        set
         {
-            buffer = new BufferedWaveProvider(new WaveFormat(16000, 16, 1))
-                { BufferDuration = TimeSpan.FromMilliseconds(400), DiscardOnBufferOverflow = true };
-            player = new WasapiOut(destination, AudioClientShareMode.Shared, true, 40);
-            player.Init(buffer);
-            player.Play();
-        }
-        catch
-        {
-            Dispose();
-            throw;
+            if (value && !remoteWanted) remote.ClearBuffer();
+            remoteWanted = value;
+            wake.Set();
         }
     }
 
     internal void Receive(byte[] samples)
     {
-        if (samples.Length > 0) buffer?.AddSamples(samples, 0, samples.Length);
+        if (remoteWanted && samples.Length > 0) remote.AddSamples(samples, 0, samples.Length);
+    }
+
+    internal static AppEntry[] Devices()
+    {
+        using var enumerator = new MMDeviceEnumerator();
+        return enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active)
+            .Select(device => { using (device) return new AppEntry(device.ID, device.FriendlyName); }).ToArray();
+    }
+
+    internal static AppEntry? Loopback(IEnumerable<AppEntry> devices) => LoopbackNames
+        .Select(name => devices.FirstOrDefault(device => device.Name.Contains(name, StringComparison.OrdinalIgnoreCase)))
+        .FirstOrDefault(device => device != null);
+
+    private void Run()
+    {
+        while (!disposed)
+        {
+            try
+            {
+                var target = device;
+                var next = target == null ? Source.None : remoteWanted ? Source.Remote
+                    : IsListening(target) ? Source.Computer : Source.None;
+                if ((next != route || target != routeDevice) && Environment.TickCount64 >= retryAt) Switch(next, target);
+            }
+            catch (Exception error)
+            {
+                Stop();
+                route = Source.None;
+                retryAt = Environment.TickCount64 + 1000;
+                Changed?.Invoke(Source.None, error.Message);
+            }
+            wake.WaitOne(150);
+        }
+        Stop();
+    }
+
+    private void Switch(Source next, string? target)
+    {
+        Stop();
+        route = next;
+        routeDevice = target;
+        if (next != Source.None)
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            IWaveProvider audio = remote;
+            if (next == Source.Computer)
+            {
+                var input = ComputerMicrophone(enumerator, target!);
+                if (input == null) { Changed?.Invoke(Source.None, null); return; }
+                microphone = new WasapiCapture(input, true, 20);
+                var buffer = new BufferedWaveProvider(microphone.WaveFormat)
+                    { BufferDuration = TimeSpan.FromMilliseconds(500), DiscardOnBufferOverflow = true };
+                microphone.DataAvailable += (_, data) => buffer.AddSamples(data.Buffer, 0, data.BytesRecorded);
+                audio = buffer;
+            }
+            player = new WasapiOut(enumerator.GetDevice(target), AudioClientShareMode.Shared, true, 40);
+            player.Init(audio);
+            microphone?.StartRecording();
+            player.Play();
+        }
+        Changed?.Invoke(next, null);
+    }
+
+    private void Stop()
+    {
+        try { microphone?.StopRecording(); } catch (Exception) { }
+        try { microphone?.Dispose(); } catch (Exception) { }
+        try { player?.Dispose(); } catch (Exception) { }
+        microphone = null;
+        player = null;
+    }
+
+    /// The recording side of a loopback pair belongs to the same adapter as its playback side.
+    private static MMDevice? RecordingSide(MMDeviceEnumerator enumerator, string output)
+    {
+        using var playback = enumerator.GetDevice(output);
+        var adapter = playback.DeviceFriendlyName;
+        return enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active)
+            .FirstOrDefault(input => input.DeviceFriendlyName == adapter);
+    }
+
+    private static bool IsListening(string output)
+    {
+        using var enumerator = new MMDeviceEnumerator();
+        // Only a loopback adapter may be fed. A real headset also pairs a playback and a recording side.
+        using var playback = enumerator.GetDevice(output);
+        if (Loopback([new(output, playback.FriendlyName)]) == null) return false;
+        using var input = RecordingSide(enumerator, output);
+        if (input == null) return false;
+        var sessions = input.AudioSessionManager.Sessions;
+        for (var i = 0; sessions != null && i < sessions.Count; i++)
+        {
+            using var session = sessions[i];
+            if (session.State == NAudio.CoreAudioApi.Interfaces.AudioSessionState.AudioSessionStateActive) return true;
+        }
+        return false;
+    }
+
+    private static MMDevice? ComputerMicrophone(MMDeviceEnumerator enumerator, string output)
+    {
+        using var loopback = RecordingSide(enumerator, output);
+        bool Usable(MMDevice input) => input.ID != loopback?.ID && Loopback([new(input.ID, input.FriendlyName)]) == null
+            && !input.FriendlyName.Contains("CABLE Output", StringComparison.OrdinalIgnoreCase);
+        if (enumerator.HasDefaultAudioEndpoint(DataFlow.Capture, Role.Console))
+        {
+            var input = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console);
+            if (Usable(input)) return input;
+        }
+        return enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active).FirstOrDefault(Usable);
     }
 
     public void Dispose()
     {
-        player?.Dispose();
-        player = null;
-        buffer = null;
-        destination?.Dispose();
-        destination = null;
+        if (disposed) return;
+        disposed = true;
+        wake.Set();
+        worker.Join(2000);
     }
 }
 
@@ -65,7 +175,7 @@ internal sealed class VoiceInput : IDisposable
 {
     private static Guid Uuid(int id) => new($"ab5e000{id}-5a21-4f05-bc7d-af01f617b664");
     private readonly CancellationTokenSource shutdown = new();
-    private readonly System.Windows.Forms.Timer watchdog = new() { Interval = 250 };
+    private readonly System.Windows.Threading.DispatcherTimer watchdog = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly SemaphoreSlim writes = new(1);
     private readonly AtvvDecoder decoder = new();
     private BluetoothLEDevice? device;
@@ -81,6 +191,7 @@ internal sealed class VoiceInput : IDisposable
     internal event Action<byte[]>? Samples;
     internal event Action? Interrupted;
     internal bool Ready => format != null;
+    internal string? Capabilities { get; private set; }
 
     internal void Start()
     {
@@ -195,38 +306,48 @@ internal sealed class VoiceInput : IDisposable
         if (bytes[0] == 0x0b)
         {
             format = VoiceFormat.Read(bytes);
+            Capabilities = Convert.ToHexString(bytes);
             Status?.Invoke(format == null ? "遥控器音频格式不兼容" : "遥控器语音已连接");
             if (wanted) Request();
             return;
         }
 
-        if (bytes.Length >= 4 && bytes[0] == 4 && bytes[1] == 3 && press == null)
+        // The remote is already streaming when it reports the button, so note the stream before anyone asks for one.
+        var pressing = bytes.Length >= 4 && bytes[0] == 4 && bytes[1] == 3 && press == null;
+        if (bytes is [4, ..] && stream == null && format is { } available
+            && (!available.Modern ? opening : bytes.Length >= 4 && bytes[2] is 1 or 2 && (opening || bytes[1] is 1 or 3)))
+        {
+            opening = false;
+            stream = available.Modern ? bytes[3] : (byte)0;
+            decoder.Reset(available.Modern ? bytes[2] : available.Codec);
+            lastPing = lastPacket = Environment.TickCount64;
+        }
+        if (pressing)
         {
             press = bytes[3];
             pressedAt = lastPing = Environment.TickCount64;
             Button?.Invoke(true);
         }
-        if (bytes is [0, 2, ..]) ReleaseButton();
+        if (bytes is [4, ..] && !wanted) stream = null;
+        if (bytes is [0, 2, ..])
+        {
+            // Letting go ends this stream. Hands-free dictation asks for a new one.
+            stream = null;
+            opening = false;
+            ReleaseButton();
+            if (wanted) Request();
+            return;
+        }
 
         switch (bytes[0])
         {
             case 0x08:
                 if (wanted) Request();
                 break;
-            case 0x04:
-                if (wanted && format is { } available && stream == null &&
-                    (!available.Modern || (bytes.Length >= 4 && bytes[2] is 1 or 2)))
-                {
-                    opening = false;
-                    stream = available.Modern ? bytes[3] : (byte)0;
-                    decoder.Reset(available.Modern ? bytes[2] : available.Codec);
-                    lastPing = lastPacket = Environment.TickCount64;
-                }
-                break;
             case 0x00:
                 stream = null;
                 opening = false;
-                if (wanted && bytes is not [0, 2, ..] and not [0, 4, ..]) Interrupted?.Invoke();
+                if (wanted && bytes is not [0, 4, ..]) Interrupted?.Invoke();
                 break;
             case 0x0a when stream != null && format?.Modern == true && bytes.Length >= 7 && bytes[1] is 1 or 2:
                 decoder.Synchronize(bytes[1], BinaryPrimitives.ReadInt16BigEndian(bytes.AsSpan(4)), bytes[6]);
@@ -339,7 +460,7 @@ internal sealed class VoiceInput : IDisposable
         if (disposed) return;
         disposed = true;
         shutdown.Cancel();
-        watchdog.Dispose();
+        watchdog.Stop();
         Disconnect();
     }
 }

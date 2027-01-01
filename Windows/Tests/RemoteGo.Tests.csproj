@@ -7,6 +7,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../RemoteGo/Core.cs" Link="Core.cs" />
+    <Compile Include="../RemoteGo/Gestures.cs" Link="Gestures.cs" />
+    <Compile Include="../RemoteGo/Keys.cs" Link="Keys.cs" />
+    <Compile Include="../RemoteGo/Strings.cs" Link="Strings.cs" />
+    <Compile Include="../RemoteGo/Updates.cs" Link="Updates.cs" />
     <Compile Include="../RemoteGo/Atvv.cs" Link="Atvv.cs" />
   </ItemGroup>
 </Project>

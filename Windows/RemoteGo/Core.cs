@@ -50,27 +50,43 @@ internal static class RemoteButtons
     private static readonly uint[] Usages =
         [0, 0x19e, 0xcd, 0x42, 0x43, 0x44, 0x45, 0x41, 0xe2, 0x221, 0x223, 0x224, 0xe9, 0xea, 0x77, 0x78, 0x79, 0x89];
 
+    /// Decodes one Raw Input report. Windows puts the report ID in the first byte, or 0 for a device without IDs.
+    /// G9N9N batches differ: report 1 carries selectors (one, two, or padded to eight bytes), and report 2
+    /// carries a little-endian consumer usage.
     internal static ButtonId[]? DecodeReport(ReadOnlySpan<byte> report)
     {
-        if (report.Length > 2)
+        if (report.Length < 2) return null;
+        var payload = report[1..];
+        return report[0] switch
         {
-            if (report[0] != 1) return null;
-            report = report[1..];
-        }
-        if (report.Length < 2 || (report.Length > 2 && report[2..].ContainsAnyExcept((byte)0)))
-            return null;
+            0 => Selectors(payload) ?? Usage(payload),
+            1 => Selectors(payload),
+            2 => Usage(payload),
+            _ => report.Length == 2 ? Selectors(report) : null
+        };
+    }
+
+    private static ButtonId[]? Selectors(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length > 2 && payload[2..].ContainsAnyExcept((byte)0)) return null;
         var buttons = new List<ButtonId>(2);
-        foreach (var selector in report[..2])
+        foreach (var selector in payload[..Math.Min(2, payload.Length)])
         {
-            if (selector >= Usages.Length)
-                return null;
-            if (selector != 0)
-            {
-                var button = ButtonId.Consumer(Usages[selector]);
-                if (!buttons.Contains(button)) buttons.Add(button);
-            }
+            if (selector >= Usages.Length) return null;
+            if (selector == 0) continue;
+            var button = ButtonId.Consumer(Usages[selector]);
+            if (!buttons.Contains(button)) buttons.Add(button);
         }
         return [.. buttons];
+    }
+
+    private static ButtonId[]? Usage(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 2 || (payload.Length > 2 && payload[2..].ContainsAnyExcept((byte)0))) return null;
+        var usage = (uint)(payload[0] | payload[1] << 8);
+        if (usage == 0) return [];
+        if (usage == 0x189) usage = 0x89;
+        return usage >= 0x21 && Usages.Contains(usage) ? [ButtonId.Consumer(usage)] : null;
     }
 }
 
@@ -93,10 +109,25 @@ internal static class Actions
         Left = "向左", Right = "向右", PageUp = "向上翻页", PageDown = "向下翻页",
         Escape = "Esc / 返回", Suppress = "停用按键";
 
-    internal static readonly string[] All = [None, Key, Voice, Up, Down, Left, Right, PageUp, PageDown, Escape,
-        SwitchApps, Codex, Claude, CodexChat, ClaudeChat, Sessions, Cycle, Previous, Next, GrokPrevious, GrokNext,
-        CycleAgents, Raise, Lower, Mute, Play, Fullscreen, YouTube, Netflix, YouTubePlay, Captions, Rewind, Forward,
-        Pointer, Preview, Reload, Annotate, Suppress];
+    internal static readonly (string Title, string[] Items)[] Groups =
+    [
+        ("键盘与导航", [Key, Voice, Up, Down, Left, Right, PageUp, PageDown, Escape]),
+        ("应用与会话", [SwitchApps, Codex, Claude, CodexChat, ClaudeChat, Sessions, Cycle, Previous, Next,
+            GrokPrevious, GrokNext, CycleAgents]),
+        ("音量与媒体", [Raise, Lower, Mute, Play, Fullscreen, YouTube, Netflix, YouTubePlay, Captions, Rewind, Forward]),
+        ("鼠标与网页", [Pointer, Preview, Reload, Annotate])
+    ];
+    internal static readonly string[] All = [None, .. Groups.SelectMany(group => group.Items), Suppress];
+
+    internal static string Title(string action) => action switch
+    {
+        Voice => "语音听写", VoiceLegacy => Suppress, Pointer => "切换飞鼠模式", _ => action
+    };
+
+    /// Actions that only make sense in one app, as on macOS.
+    internal static bool IsGlobal(string action) => action is not (Key or None or Suppress or Previous or Next
+        or GrokPrevious or GrokNext or Up or Down or Left or Right or PageUp or PageDown or Escape
+        or Preview or Reload or Annotate);
 
     internal static Shortcut? ShortcutFor(string action) => action switch
     {
@@ -115,6 +146,14 @@ internal sealed record Rule(ButtonId Id, string Name, string Action, ushort KeyC
     internal Shortcut? Stroke => Action == Actions.Key
         ? WindowsKeyCode is ushort key ? new(key, WindowsModifiers ?? KeyMods.None) : MacKeys.Translate(KeyCode, Modifiers)
         : Actions.ShortcutFor(Action);
+
+    /// The key that stays down while the remote button is held.
+    internal Shortcut? HeldStroke => Action is Actions.Key or Actions.Up or Actions.Down or Actions.Left or Actions.Right
+        or Actions.PageUp or Actions.PageDown or Actions.Escape or Actions.Rewind or Actions.Forward
+        or Actions.Raise or Actions.Lower ? Stroke : null;
+
+    internal bool AppliesTo(string? app) => !CodexOnly || Actions.IsGlobal(Action) || app == Settings.Codex
+        || (app == Settings.Claude && Id == ButtonId.Ok && Stroke is { Key: 13, Mods: KeyMods.None });
 
     internal Rule WithShortcut(Shortcut shortcut)
     {
@@ -166,14 +205,35 @@ internal sealed record Preset(string Id, string Name, List<Rule> Rules, Dictiona
         (app is not null && AppRules.TryGetValue(app, out var rules) ? rules.Find(rule => rule.Id == button) : null)
         ?? Rules.Find(rule => rule.Id == button) ?? new(button, button.Label, Actions.None);
 
+    internal Rule? Override(ButtonId button, string? app) =>
+        app is not null && AppRules.TryGetValue(app, out var rules) ? rules.Find(rule => rule.Id == button) : null;
+
+    /// The rule to run for a press in the given foreground app.
+    internal Rule? Active(ButtonId button, string? app) =>
+        Override(button, app) ?? (Rules.Find(rule => rule.Id == button) is { } rule && rule.AppliesTo(app) ? rule : null);
+
     internal void Set(Rule rule, string? app)
     {
+        Remove(rule.Id, app);
+        if (rule.Action == Actions.None) return;
         var rules = Rules;
-        if (app is not null && !AppRules.TryGetValue(app, out rules!))
-            AppRules[app] = rules = [];
-        rules.RemoveAll(old => old.Id == rule.Id);
+        if (app is not null && !AppRules.TryGetValue(app, out rules!)) AppRules[app] = rules = [];
         rules.Add(rule);
     }
+
+    internal void Remove(ButtonId button, string? app)
+    {
+        if (app is null) Rules.RemoveAll(rule => rule.Id == button);
+        else if (AppRules.TryGetValue(app, out var rules))
+        {
+            rules.RemoveAll(rule => rule.Id == button);
+            if (rules.Count == 0) AppRules.Remove(app);
+        }
+    }
+
+    internal bool IsBuiltIn => Id is Settings.CodingId or Settings.VideoId;
+    internal bool IsValid => !string.IsNullOrWhiteSpace(Id) && !string.IsNullOrWhiteSpace(Name)
+        && PresetFile.ValidRules(Rules) && AppRules is not null && AppRules.Values.All(PresetFile.ValidRules);
 }
 
 internal sealed record PresetFile(string Format, int Version, string Name, List<Rule> Rules,
@@ -208,7 +268,7 @@ internal sealed record PresetFile(string Format, int Version, string Name, List<
 
     private static bool ValidId(string text) => text.Length is > 0 and <= 255
         && text.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.');
-    private static bool ValidRules(List<Rule>? rules) => rules is not null && rules.Count <= 256
+    internal static bool ValidRules(List<Rule>? rules) => rules is not null && rules.Count <= 256
         && rules.All(rule => rule is not null && rule.Name is not null && rule.Id.Page <= 65535 && rule.Id.Usage <= 65535
             && (rule.Modifiers & ~0x1e0000UL) == 0 && (rule.WindowsModifiers.GetValueOrDefault() & ~(KeyMods)15) == 0
             && (!rule.WindowsKeyCode.HasValue || rule.WindowsKeyCode is > 0 and <= 254)
@@ -216,8 +276,28 @@ internal sealed record PresetFile(string Format, int Version, string Name, List<
         && rules.Select(rule => rule.Id).Distinct().Count() == rules.Count;
 }
 
+/// Holding Home moves between these two presets.
+internal sealed record HomeSwitch(bool Enabled = true, string FirstId = Settings.CodingId, string SecondId = Settings.VideoId)
+{
+    internal HomeSwitch Resolve(IReadOnlyList<Preset> presets)
+    {
+        var ids = presets.Select(preset => preset.Id).ToList();
+        var first = ids.Contains(FirstId) ? FirstId : ids.Contains(Settings.CodingId) ? Settings.CodingId : ids.FirstOrDefault("");
+        var second = SecondId;
+        if (!ids.Contains(second) || second == first)
+            second = ids.Contains(Settings.VideoId) && first != Settings.VideoId ? Settings.VideoId
+                : ids.Find(id => id != first) ?? "";
+        return new(Enabled, first, second);
+    }
+
+    internal string Destination(string active) => active == FirstId ? SecondId : FirstId;
+}
+
 internal sealed class Settings
 {
+    internal const string CodingId = "vibe-coding", VideoId = "video",
+        Codex = "com.openai.codex", Claude = "com.anthropic.claudefordesktop", Grok = "com.anysphere.sand";
+
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
@@ -225,30 +305,58 @@ internal sealed class Settings
 
     public List<Preset> Presets { get; set; } = Defaults();
     public List<AppEntry> CustomApps { get; set; } = [];
-    public string ActiveId { get; set; } = "vibe-coding";
+    public string ActiveId { get; set; } = CodingId;
     public bool Enabled { get; set; }
     public bool English { get; set; }
     public Shortcut VoiceShortcut { get; set; } = new('H', KeyMods.Windows);
     public bool HoldToTalk { get; set; }
     public Shortcut? DoubleTapShortcut { get; set; }
     public string? VoiceOutput { get; set; }
+    public bool VoiceOutputChosen { get; set; }
+    public HomeSwitch Home { get; set; } = new();
+    public bool CheckUpdates { get; set; } = true;
+    public DateTimeOffset? LastUpdateCheck { get; set; }
+    public string? AvailableUpdate { get; set; }
+    public bool TrayHintShown { get; set; }
 
     internal static readonly AppEntry[] Apps =
     [
-        new("com.openai.codex", "Codex"), new("com.anthropic.claudefordesktop", "Claude"),
-        new("com.anysphere.sand", "Grok Bot"), new("com.tencent.workbuddy.mac", "WorkBuddy"),
+        new(Codex, "Codex"), new(Claude, "Claude"),
+        new(Grok, "Grok Bot"), new("com.tencent.workbuddy.mac", "WorkBuddy"),
         new("com.work.pc.doubao", "豆包工作")
     ];
+    internal IEnumerable<AppEntry> KnownApps => Apps.Concat(CustomApps).DistinctBy(app => app.Id);
+    internal HomeSwitch HomePresets => Home.Resolve(Presets);
     internal Preset Active => Presets.Find(preset => preset.Id == ActiveId) ?? Presets[0];
 
     internal static Settings Load(string path)
     {
+        if (!File.Exists(path)) return new();
         try
         {
-            var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(path), Json);
-            return settings is not null && settings.Presets is { Count: > 0 } ? settings : new();
+            var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(path), Json) ?? throw new JsonException();
+            var presets = settings.Presets ?? [];
+            var complete = presets.Count > 0 && presets.All(preset => preset is { IsValid: true });
+            // Keep the original before the next save drops anything unreadable.
+            if (!complete) KeepCopy(path);
+            settings.Presets = presets.Where(preset => preset is { IsValid: true }).DistinctBy(preset => preset.Id).ToList();
+            foreach (var preset in Defaults().Where(preset => settings.Presets.All(saved => saved.Id != preset.Id)))
+                settings.Presets.Add(preset);
+            settings.CustomApps = (settings.CustomApps ?? [])
+                .Where(app => app is not null && !string.IsNullOrWhiteSpace(app.Id) && !string.IsNullOrWhiteSpace(app.Name)).ToList();
+            settings.Home ??= new();
+            settings.ActiveId = settings.Active.Id;
+            if (settings.VoiceShortcut.Key is 0 or > 254) settings.VoiceShortcut = new('H', KeyMods.Windows);
+            return settings;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return new(); }
+        catch (JsonException) { KeepCopy(path); return new(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new(); }
+    }
+
+    private static void KeepCopy(string path)
+    {
+        try { File.Copy(path, path + ".unreadable", true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     internal void Save(string path)
@@ -266,7 +374,7 @@ internal sealed class Settings
             Use(ButtonId.Left, Actions.Left), Use(ButtonId.Right, Actions.Right) };
         return
         [
-            new("vibe-coding", "Agent Coding",
+            new(CodingId, "Agent Coding",
                 [.. arrows, new Rule(ButtonId.Ok, ButtonId.Ok.Label, Actions.Key, 36),
                  Use(ButtonId.Voice, Actions.Voice), Use(ButtonId.Back, Actions.Sessions), Use(ButtonId.Home, Actions.Cycle),
                  Use(ButtonId.YouTube, Actions.Codex), Use(ButtonId.Netflix, Actions.Claude),
@@ -276,7 +384,7 @@ internal sealed class Settings
                     [Apps[0].Id] = [Use(ButtonId.Plus, Actions.Previous), Use(ButtonId.Minus, Actions.Next)],
                     [Apps[2].Id] = [Use(ButtonId.Plus, Actions.GrokPrevious), Use(ButtonId.Minus, Actions.GrokNext)]
                 }),
-            new("video", "看视频",
+            new(VideoId, "看视频",
                 [Use(ButtonId.Up, Actions.Up), Use(ButtonId.Down, Actions.Down), Use(ButtonId.Left, Actions.Rewind),
                  Use(ButtonId.Right, Actions.Forward), Use(ButtonId.Ok, Actions.YouTubePlay), Use(ButtonId.Home, Actions.Fullscreen),
                  Use(ButtonId.Back, Actions.Escape), Use(ButtonId.YouTube, Actions.YouTube), Use(ButtonId.Netflix, Actions.Captions),

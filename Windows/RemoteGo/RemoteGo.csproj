@@ -7,11 +7,18 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.6.0</Version>
+    <Product>Remote Go</Product>
+    <AssemblyTitle>Remote Go</AssemblyTitle>
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <AssemblyName>RemoteGo</AssemblyName>
     <ApplicationIcon>RemoteGo.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Resource Include="RemoteGo.ico" />
     <EmbeddedResource Include="../../Sources/Resources/chromecast-voice-remote.png" LogicalName="RemoteGo.Remote.png" />
     <EmbeddedResource Include="../../Sources/Resources/English.json" LogicalName="RemoteGo.English.json" />
     <Content Include="../../Sources/Resources/vRemoter-LICENSE.txt" Link="vRemoter-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

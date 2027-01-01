@@ -1,349 +1,542 @@
 using System.Diagnostics;
+using System.Drawing;
+using System.Windows.Threading;
+using Forms = System.Windows.Forms;
 
 namespace RemoteGo;
 
+/// Turns remote buttons into actions. Timing and behavior follow the macOS app.
 internal sealed class Controller : IDisposable
 {
+    private const long IdleLimit = 30 * 60 * 1000, VoiceLimit = 30 * 60 * 1000;
+    private static readonly Shortcut Backspace = new(0x08);
     private readonly Settings settings;
     private readonly Output output = new();
     private readonly VoiceOutput voiceOutput = new();
     private readonly VoiceInput voice = new();
     private readonly AgentApps apps = new();
     private readonly Dictionary<ButtonId, Press> presses = new();
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 16 };
-    private long lastActivity = Environment.TickCount64, lastVoiceTap, voiceLimit;
-    private Shortcut? latchedShortcut;
-    private bool agentBusy, usageBusy, disposed, hasRemoteAudio;
+    private readonly DispatcherTimer timer = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(15) };
+    private readonly DispatcherTimer idle = new() { Interval = TimeSpan.FromSeconds(30) };
+    private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+    private readonly PointerIndicator indicator = new();
+    private readonly Banner banner = new();
+    internal readonly AppSwitcher Switcher = new();
+    private long lastActivity = Environment.TickCount64, lastTick;
+    private (double X, double Y) remainder;
+    private bool agentBusy, usageBusy, disposed;
+
+    // Dictation
+    private Action? voiceRelease;
+    private Shortcut? toggled;
+    private long? voiceDown, voiceTapped, audioStopAt, sessionEndsAt;
+
     internal bool Pointer { get; private set; }
-    internal event Action<string>? Status;
-    internal event Action<string>? VoiceStatus;
-    internal event Action<ButtonId, bool>? Button;
-    internal event Action? StateChanged;
-    internal event Action? PresetChanged;
+    internal bool Learning { get; private set; }
+    internal bool Recording { get; set; }
+    internal bool IdlePaused { get; private set; }
+    internal int Connections { get; private set; }
+    internal ButtonId? Last { get; private set; }
+    internal HashSet<ButtonId> Pressed { get; } = [];
+    internal Message Status { get; private set; } = "遥控器未连接 · 可先配置按键";
+    internal Message? VoiceStatus { get; private set; }
+    internal VoiceOutput.Source Listening { get; private set; }
+    internal string? VoiceCapabilities => voice.Capabilities;
+    /// Something the window shows has changed.
+    internal event Action? Changed;
+    internal event Action? Saved;
+    internal event Action<ButtonId>? Learned;
 
     private sealed class Press(long time, string? app)
     {
         internal readonly long Time = time;
         internal readonly string? App = app;
-        internal bool Consumed;
-        internal bool Deferred;
-        internal bool PointerPress;
-        internal Action? Release;
-        internal Shortcut? Repeat;
+        internal long HoldAfter;
+        internal Action? Tap, Hold, Release;
+        internal Action? Repeat;
         internal long NextRepeat;
+        internal int RepeatEvery;
+        internal bool Pointer;
     }
 
     internal Controller(Settings settings)
     {
         this.settings = settings;
-        output.Failed += () => Status?.Invoke("Windows 拒绝向当前窗口发送按键");
-        voice.Status += message => VoiceStatus?.Invoke(message);
+        output.Failed += () => Report("Windows 拒绝向当前窗口发送按键");
+        voice.Status += message => ReportVoice(message);
         voice.Button += down => Input(ButtonId.Voice, down);
-        voice.Interrupted += () => StopVoice(true);
-        voice.Samples += bytes =>
+        voice.Interrupted += () => { if (voiceOutput.RemoteActive) { CloseToggle(); StopAudio(); } };
+        voice.Samples += voiceOutput.Receive;
+        voiceOutput.Changed += (source, error) => dispatcher.BeginInvoke(() =>
         {
-            if (bytes.Length == 0 || !voiceOutput.Active) return;
-            voiceOutput.Receive(bytes);
-            if (hasRemoteAudio) return;
-            hasRemoteAudio = true;
-            VoiceStatus?.Invoke("收到遥控器音频");
-        };
+            if (disposed) return;
+            Listening = source;
+            if (error != null) ReportVoice(error);
+            else if (source == VoiceOutput.Source.Remote) ReportVoice("遥控器正在收音");
+            else if (source == VoiceOutput.Source.Computer) ReportVoice("电脑正在收音");
+            else ReportVoice(null);
+        });
         timer.Tick += (_, _) => Tick();
+        idle.Tick += (_, _) => PauseIfIdle();
     }
 
     internal void Start()
     {
+        voiceOutput.Device = settings.VoiceOutput;
         voice.Start();
-        timer.Start();
+        idle.Start();
+        Report(settings.Enabled ? "Remote Go 已启动" : "Remote Go 已暂停");
     }
 
-    internal void SetEnabled(bool enabled)
+    internal void Report(Message message) { Status = message; Changed?.Invoke(); }
+    private void ReportVoice(Message? message) { VoiceStatus = message; Changed?.Invoke(); }
+
+    internal void SetConnections(int count)
+    {
+        if (Connections == count) return;
+        Connections = count;
+        if (count == 0) Reset();
+        Changed?.Invoke();
+    }
+
+    internal void SetEnabled(bool enabled, string pointerExit = "飞鼠已退出")
     {
         if (settings.Enabled == enabled) return;
+        EndPointer(pointerExit);
+        Reset();
         settings.Enabled = enabled;
+        IdlePaused = false;
         lastActivity = Environment.TickCount64;
-        if (!enabled) Reset();
-        Status?.Invoke(enabled ? "Remote Go 已启动" : "Remote Go 已暂停");
-        StateChanged?.Invoke();
+        Saved?.Invoke();
+        Report(enabled ? "Remote Go 已启动" : "Remote Go 已暂停 · 按电源键恢复");
+    }
+
+    private void PauseIfIdle()
+    {
+        if (!settings.Enabled || Environment.TickCount64 - lastActivity < IdleLimit) return;
+        if (voiceOutput.RemoteActive || toggled != null) { lastActivity = Environment.TickCount64; return; }
+        SetEnabled(false);
+        IdlePaused = true;
+        Report("Remote Go 已暂停 · 遥控器休眠，按电源键恢复");
+    }
+
+    internal void SetLearning(bool value)
+    {
+        if (Learning == value) return;
+        EndPointer("飞鼠已退出");
+        Reset();
+        Learning = value;
+        Report(value ? "现在按一下要配置的遥控器按键" : "已退出按键学习");
     }
 
     internal void SetPointer(bool value)
     {
-        if (value && !settings.Enabled) return;
         if (Pointer == value) return;
-        Reset();
-        Pointer = value;
-        Status?.Invoke(value ? "飞鼠模式" : "飞鼠已退出");
-        StateChanged?.Invoke();
+        if (!value) { EndPointer("飞鼠已退出"); return; }
+        if (!settings.Enabled || Learning || Recording) return;
+        ReleasePresses();
+        Switcher.Dismiss();
+        Pointer = true;
+        indicator.Begin(Strings.Text("飞鼠模式 · 长按信源退出"));
+        Changed?.Invoke();
+    }
+
+    private void EndPointer(string message)
+    {
+        if (!Pointer) return;
+        ReleasePresses();
+        Pointer = false;
+        indicator.End(Strings.Text(message));
+        Changed?.Invoke();
+    }
+
+    internal void SwitchPreset(string id)
+    {
+        if (settings.Presets.All(preset => preset.Id != id)) return;
+        ReleasePresses();
+        settings.ActiveId = id;
+        Saved?.Invoke();
+        Changed?.Invoke();
+    }
+
+    internal void SetVoiceDevice(string? id)
+    {
+        StopDictation();
+        settings.VoiceOutput = id;
+        voiceOutput.Device = id;
+        Saved?.Invoke();
+        Changed?.Invoke();
     }
 
     internal void Input(ButtonId key, bool down)
     {
-        Button?.Invoke(key, down);
+        if (disposed) return;
         if (!down)
         {
-            if (presses.Remove(key, out var press)) Finish(key, press);
+            var wasPressed = Pressed.Remove(key);
+            if (wasPressed) lastActivity = Environment.TickCount64;
+            if (key == ButtonId.Voice) EndVoice();
+            if (presses.Remove(key, out var press)) Finish(press);
+            if (key == ButtonId.Power && wasPressed && !Learning && !Recording) TogglePower();
+            Changed?.Invoke();
             return;
         }
-        if (disposed || presses.ContainsKey(key)) return;
+        if (!Pressed.Add(key)) return;
+        PauseIfIdle();
         lastActivity = Environment.TickCount64;
-        var state = new Press(lastActivity, AgentApps.ForegroundApp);
-        presses[key] = state;
-        if (key == ButtonId.Power)
+        Last = key;
+        if (Learning)
         {
-            SetEnabled(!settings.Enabled);
-            presses[key] = state;
+            Learning = false;
+            Pressed.Remove(key);
+            Report(new("已识别 %@，可以编辑动作", key.Label));
+            Learned?.Invoke(key);
             return;
         }
-        if (!settings.Enabled) return;
-        if (Pointer && (key == ButtonId.Back || key == ButtonId.Ok || IsArrow(key) || key == ButtonId.Plus || key == ButtonId.Minus))
-        {
-            if (key == ButtonId.Back) SetPointer(false);
-            else
-            {
-                state.PointerPress = true;
-                state.NextRepeat = lastActivity + 270;
-                if (key == ButtonId.Ok) { output.Click(true); state.Release = () => output.Click(false); }
-                else if (key == ButtonId.Plus || key == ButtonId.Minus) output.Scroll(key == ButtonId.Plus ? 120 : -120);
-                else MovePointer(key, 0);
-            }
-            return;
-        }
-        if (key != ButtonId.Voice && latchedShortcut != null) StopVoice(true);
-        var rule = settings.Active.Get(key, state.App);
-        if (key == ButtonId.Source || key == ButtonId.Home ||
-            (key == ButtonId.Plus && state.App == Settings.Apps[0].Id))
-        {
-            state.Deferred = true;
-            return;
-        }
-        if (IsVoice(rule) && key == ButtonId.Voice && latchedShortcut != null)
-        {
-            StopVoice(true);
-            state.Consumed = true;
-            return;
-        }
-        if (IsVoice(rule) && key == ButtonId.Voice && settings.DoubleTapShortcut != null)
-        {
-            state.Deferred = true;
-            BeginVoiceAudio();
-            return;
-        }
-        Activate(rule, state, hold: true);
+        if (key != ButtonId.Power && settings.Enabled && !Recording) Begin(key);
+        Changed?.Invoke();
     }
 
-    private void Finish(ButtonId key, Press state)
+    private void TogglePower()
     {
-        state.Release?.Invoke();
-        if (!settings.Enabled || !state.Deferred || state.Consumed)
-        {
-            if (key == ButtonId.Voice && latchedShortcut == null) StopVoice(false);
-            return;
-        }
-        var rule = settings.Active.Get(key, state.App);
-        if (key == ButtonId.Voice && IsVoice(rule) && settings.DoubleTapShortcut is { } chord)
-        {
-            var now = Environment.TickCount64;
-            if (lastVoiceTap > 0 && state.Time - lastVoiceTap < 420)
-            {
-                lastVoiceTap = 0;
-                latchedShortcut = chord;
-                output.Tap(chord);
-                BeginVoiceAudio();
-            }
-            else
-            {
-                lastVoiceTap = now;
-                StopVoice(false);
-            }
-            return;
-        }
-        if (state.App == AgentApps.ForegroundApp || key == ButtonId.Source)
-            Activate(rule, state, hold: false);
+        var wasPointing = Pointer;
+        SetEnabled(!settings.Enabled, "飞鼠已退出 · Remote Go 已暂停");
+        if (!wasPointing) banner.Show([Strings.Text(settings.Enabled ? "Remote Go 已启动" : "Remote Go 已暂停")], 1.5);
     }
 
-    private void Activate(Rule rule, Press press, bool hold)
+    private void Begin(ButtonId key)
     {
-        if (rule.CodexOnly && press.App != Settings.Apps[0].Id &&
-            !(rule.Id == ButtonId.Ok && press.App == Settings.Apps[1].Id)) return;
-        if (rule.Stroke is { } shortcut)
+        if (key == ButtonId.Voice) { BeginVoice(); return; }
+        // Any other button ends hands-free audio, unless a double press started it.
+        if (toggled != null && toggled != settings.DoubleTapShortcut && voiceDown == null) StopAudio();
+        var press = new Press(lastActivity, AgentApps.ForegroundApp);
+        var rule = settings.Active.Active(key, press.App);
+        presses[key] = press;
+        timer.Start();
+
+        if (key == ButtonId.Source && rule?.Action == Actions.SwitchApps)
         {
-            if (hold)
-            {
-                press.Release = output.Press(shortcut);
-                press.Repeat = shortcut;
-                press.NextRepeat = Environment.TickCount64 + 250 * (SystemInformation.KeyboardDelay + 1);
-            }
-            else output.Tap(shortcut);
+            OnHold(press, Gestures.LongHold, () => SetPointer(!Pointer),
+                () => { if (!Switcher.Consume(ButtonId.Source)) ShowSwitcher(key); });
             return;
         }
-        switch (rule.Action)
+        if (Switcher.Consume(key)) return;
+        if (Pointer && BeginPointer(key, press)) return;
+        if (key == ButtonId.Plus && press.App == Settings.Codex && rule?.Action == Actions.Previous)
         {
-            case Actions.Voice or Actions.VoiceLegacy:
-                if (settings.HoldToTalk && hold) press.Release = output.Press(settings.VoiceShortcut);
-                else output.Tap(settings.VoiceShortcut);
-                if (rule.Id == ButtonId.Voice) BeginVoiceAudio();
-                break;
-            case Actions.SwitchApps:
-                if (Pointer) SetPointer(false);
-                output.Tap(new(0x09, KeyMods.Windows));
-                break;
-            case Actions.Pointer:
-                SetPointer(!Pointer);
-                break;
-            case Actions.YouTube:
-                Open("https://www.youtube.com/");
-                break;
-            case Actions.Netflix:
-                Open("https://www.netflix.com/browse");
-                break;
-            case Actions.Codex or Actions.Claude or Actions.CodexChat or Actions.ClaudeChat or Actions.CycleAgents
-                or Actions.Sessions or Actions.Cycle or Actions.Previous or Actions.Next or Actions.GrokNext or Actions.GrokPrevious:
-                ExecuteAgentAction(rule.Action, press.App);
-                break;
+            OnHold(press, Gestures.LongHold, ShowUsage, () => Perform(rule, press));
+            return;
         }
+        var home = settings.HomePresets;
+        if (key == ButtonId.Home && home.Enabled && home.SecondId.Length > 0
+            && rule?.Action != Actions.Voice && rule?.HeldStroke == null)
+        {
+            OnHold(press, Gestures.HomeHold, () =>
+            {
+                SwitchPreset(home.Destination(settings.ActiveId));
+                banner.Show([Strings.Text("已切换到 %@", settings.Active.Name)], 1.25);
+            }, () => { if (rule != null && AgentApps.ForegroundApp == press.App) Perform(rule, press); });
+            return;
+        }
+        if (rule == null) return;
+        if (rule.HeldStroke is { } stroke) HoldKey(press, stroke);
+        else if (rule.Action == Actions.Voice) press.Release = output.Press(settings.VoiceShortcut);
+        else Perform(rule, press);
+    }
+
+    private static void OnHold(Press press, long after, Action hold, Action tap)
+    {
+        press.HoldAfter = after;
+        press.Hold = hold;
+        press.Tap = tap;
+    }
+
+    private void HoldKey(Press press, Shortcut stroke)
+    {
+        press.Release = output.Press(stroke);
+        if (press.Release == null) return;
+        press.Repeat = () => output.Repeat(stroke);
+        press.NextRepeat = press.Time + 250 * (Forms.SystemInformation.KeyboardDelay + 1);
+        press.RepeatEvery = (int)(1000 / (2.5 + 27.5 * Forms.SystemInformation.KeyboardSpeed / 31));
+    }
+
+    private static void Finish(Press press)
+    {
+        press.Release?.Invoke();
+        press.Tap?.Invoke();
+    }
+
+    private void ReleasePresses()
+    {
+        foreach (var press in presses.Values) press.Release?.Invoke();
+        presses.Clear();
+    }
+
+    // Pointer mode
+
+    private bool BeginPointer(ButtonId key, Press press)
+    {
+        if (key == ButtonId.Back)
+        {
+            HoldKey(press, Backspace);
+            return true;
+        }
+        if (key == ButtonId.Ok)
+        {
+            OnHold(press, Gestures.ClickHold, () => output.Click(right: true), () => output.Click(right: false));
+            return true;
+        }
+        if (key == ButtonId.Plus || key == ButtonId.Minus)
+        {
+            var delta = key == ButtonId.Plus ? 120 : -120;
+            output.Scroll(delta);
+            press.Repeat = () => output.Scroll(delta);
+            press.NextRepeat = press.Time + Gestures.ScrollDelay;
+            press.RepeatEvery = (int)Gestures.ScrollInterval;
+            return true;
+        }
+        if (!Gestures.IsArrow(key)) return false;
+        press.Pointer = true;
+        lastTick = press.Time;
+        if (presses.Values.Count(item => item.Pointer) == 1)
+        {
+            remainder = default;
+            var (x, y) = Gestures.Direction(key);
+            MoveBy(x * Gestures.FirstStep, y * Gestures.FirstStep);
+        }
+        return true;
+    }
+
+    private void MoveBy(double x, double y)
+    {
+        var from = Forms.Cursor.Position;
+        var scale = Overlay.ScaleAt(from);
+        var target = Gestures.Clamp((from.X, from.Y), (from.X + x * scale + remainder.X, from.Y + y * scale + remainder.Y),
+            [.. Forms.Screen.AllScreens.Select(screen => ((double)screen.Bounds.Left, (double)screen.Bounds.Top,
+                (double)screen.Bounds.Right, (double)screen.Bounds.Bottom))]);
+        var point = new Point((int)Math.Round(target.X), (int)Math.Round(target.Y));
+        remainder = (target.X - point.X, target.Y - point.Y);
+        if (point != from) output.Move(point);
     }
 
     private void Tick()
     {
         var now = Environment.TickCount64;
-        if (!settings.Enabled) return;
-        if (now - lastActivity >= 30 * 60 * 1000 && presses.Count == 0 && latchedShortcut == null)
-        {
-            SetEnabled(false);
-            return;
-        }
-        if (voiceLimit > 0 && now >= voiceLimit)
-        {
-            if (presses.TryGetValue(ButtonId.Voice, out var held))
-            {
-                held.Release?.Invoke();
-                held.Release = null;
-            }
-            StopVoice(true);
-            VoiceStatus?.Invoke("已达 30 分钟听写上限");
-        }
+        TickVoice(now);
+        double x = 0, y = 0;
+        long longest = 0;
         foreach (var (key, press) in presses.ToArray())
         {
-            if (press.PointerPress)
+            if (!presses.ContainsKey(key)) continue;
+            var heldFor = now - press.Time;
+            if (press.Pointer && heldFor >= Gestures.PointerDelay)
             {
-                if (IsArrow(key)) MovePointer(key, now - press.Time);
-                else if (key != ButtonId.Ok && now >= press.NextRepeat)
-                {
-                    output.Scroll(key == ButtonId.Plus ? 120 : -120);
-                    press.NextRepeat = now + 80;
-                }
-                continue;
+                var direction = Gestures.Direction(key);
+                x += direction.X;
+                y += direction.Y;
+                longest = Math.Max(longest, heldFor);
             }
-            if (press.Repeat is { } repeat && press.Release != null && now >= press.NextRepeat)
+            if (press.Repeat != null && now >= press.NextRepeat)
             {
-                output.Repeat(repeat);
-                press.NextRepeat = now + (int)(1000 / (2.5 + 27.5 * SystemInformation.KeyboardSpeed / 31));
+                press.NextRepeat = now + press.RepeatEvery;
+                press.Repeat();
             }
-            if (!press.Deferred || press.Consumed) continue;
-            var threshold = key == ButtonId.Home ? 500 : key == ButtonId.Voice ? 280 : 1000;
-            if (now - press.Time < threshold) continue;
-            press.Consumed = true;
-            if (key == ButtonId.Source)
-                SetPointer(!Pointer);
-            else if (key == ButtonId.Home)
+            if (press.Hold is { } hold && heldFor >= press.HoldAfter)
             {
-                var next = settings.ActiveId == "video" ? "vibe-coding" : "video";
-                Reset();
-                settings.ActiveId = next;
-                PresetChanged?.Invoke();
-                StateChanged?.Invoke();
-            }
-            else if (key == ButtonId.Plus && AgentApps.ForegroundApp == press.App)
-                ShowUsage();
-            else if (key == ButtonId.Voice)
-            {
-                lastVoiceTap = 0;
-                Activate(settings.Active.Get(key, press.App), press, hold: true);
+                press.Hold = press.Tap = null;
+                hold();
             }
         }
-    }
-
-    private void BeginVoiceAudio()
-    {
-        if (voiceLimit == 0) voiceLimit = Environment.TickCount64 + 30 * 60 * 1000;
-        if (settings.VoiceOutput == null || voiceOutput.Active) return;
-        try
+        var length = Math.Sqrt(x * x + y * y);
+        if (length > 0)
         {
-            voiceOutput.Start(settings.VoiceOutput);
-            voice.Capture(true);
-            VoiceStatus?.Invoke("等待遥控器音频");
+            var distance = Gestures.PointerSpeed(longest) * Math.Min(now - lastTick, 35) / 1000;
+            MoveBy(x * distance / length, y * distance / length);
         }
-        catch (Exception error) { VoiceStatus?.Invoke(error.Message); }
+        lastTick = now;
+        if (presses.Count == 0 && voiceDown == null && audioStopAt == null && sessionEndsAt == null) timer.Stop();
     }
 
-    private void StopVoice(bool endLatch)
+    // Dictation
+
+    private bool UsesDoubleTap => settings.HoldToTalk && settings.DoubleTapShortcut != null;
+
+    private void BeginVoice()
     {
-        if (endLatch && latchedShortcut is { } chord) output.Tap(chord);
-        latchedShortcut = null;
-        voiceLimit = 0;
-        hasRemoteAudio = false;
-        voice.Capture(false);
-        voiceOutput.Dispose();
+        if (toggled != null)
+        {
+            CloseToggle();
+            StopAudio();
+            return;
+        }
+        voiceDown = lastActivity;
+        if (!settings.HoldToTalk) OpenToggle(settings.VoiceShortcut);
+        else if (!UsesDoubleTap) voiceRelease = output.Press(settings.VoiceShortcut);
+        StartAudio();
+        timer.Start();
     }
 
-    private async void ExecuteAgentAction(string action, string? owner)
+    private void EndVoice()
+    {
+        if (voiceDown is not { } started) return;
+        voiceDown = null;
+        var now = Environment.TickCount64;
+        var tap = now - started < Gestures.VoiceTap;
+        if (!settings.HoldToTalk)
+        {
+            // A short press leaves dictation running until the next press.
+            if (tap) return;
+            CloseToggle();
+            FinishAudio();
+            return;
+        }
+        if (voiceRelease is { } release)
+        {
+            voiceRelease = null;
+            voiceTapped = null;
+            release();
+            FinishAudio();
+            return;
+        }
+        var doubleTap = UsesDoubleTap && tap && voiceTapped is { } previous && started - previous < Gestures.VoiceDoubleTap;
+        voiceTapped = tap && !doubleTap ? now : null;
+        if (doubleTap) OpenToggle(settings.DoubleTapShortcut!.Value);
+        else StopAudio();
+    }
+
+    private void TickVoice(long now)
+    {
+        if (UsesDoubleTap && voiceDown is { } started && voiceRelease == null && toggled == null
+            && now - started >= Gestures.VoiceTap)
+            voiceRelease = output.Press(settings.VoiceShortcut);
+        if (audioStopAt <= now) StopAudio();
+        if (sessionEndsAt <= now)
+        {
+            StopDictation();
+            ReportVoice("已达 30 分钟听写上限");
+        }
+    }
+
+    private void OpenToggle(Shortcut shortcut) { if (output.Tap(shortcut)) toggled = shortcut; }
+
+    private void CloseToggle()
+    {
+        if (toggled is { } shortcut) output.Tap(shortcut);
+        toggled = null;
+    }
+
+    private void StartAudio()
+    {
+        audioStopAt = null;
+        sessionEndsAt = Environment.TickCount64 + VoiceLimit;
+        if (settings.VoiceOutput == null) return;
+        voiceOutput.RemoteActive = true;
+        voice.Capture(true);
+    }
+
+    /// Lets the last words reach the dictation app before the device goes quiet.
+    private void FinishAudio()
+    {
+        voice.Capture(false);
+        sessionEndsAt = null;
+        audioStopAt = Environment.TickCount64 + 150;
+    }
+
+    private void StopAudio()
+    {
+        audioStopAt = sessionEndsAt = null;
+        voice.Capture(false);
+        voiceOutput.RemoteActive = false;
+    }
+
+    private void StopDictation()
+    {
+        voiceRelease?.Invoke();
+        voiceRelease = null;
+        voiceDown = voiceTapped = null;
+        CloseToggle();
+        StopAudio();
+    }
+
+    // Actions
+
+    private void ShowSwitcher(ButtonId trigger)
+    {
+        EndPointer("飞鼠已退出");
+        Switcher.Show(trigger);
+    }
+
+    private void Perform(Rule rule, Press press)
+    {
+        if (rule.Stroke is { } stroke) { output.Tap(stroke); return; }
+        switch (rule.Action)
+        {
+            case Actions.Voice: output.Tap(settings.VoiceShortcut); break;
+            case Actions.SwitchApps: ShowSwitcher(rule.Id); break;
+            case Actions.Pointer: SetPointer(!Pointer); break;
+            case Actions.YouTube: Open("https://www.youtube.com/"); break;
+            case Actions.Netflix: Open("https://www.netflix.com/browse"); break;
+            case Actions.Codex or Actions.Claude or Actions.CodexChat or Actions.ClaudeChat or Actions.CycleAgents
+                or Actions.Sessions or Actions.Cycle or Actions.Previous or Actions.Next or Actions.GrokNext or Actions.GrokPrevious:
+                RunAgent(rule.Action, press.App);
+                break;
+        }
+    }
+
+    internal async void RunAgent(string action, string? app)
     {
         if (agentBusy) return;
         agentBusy = true;
         try
         {
-            var report = await Task.Run(() => apps.Run(action, owner));
-            if (!disposed && report != null) Status?.Invoke(report);
+            if (action is not (Actions.Codex or Actions.Claude or Actions.CodexChat or Actions.ClaudeChat or Actions.Sessions))
+                EndPointer("飞鼠已退出");
+            var report = await Task.Run(() => apps.Run(action, app));
+            if (!disposed && report != null) Report(report);
         }
-        catch (Exception error) { if (!disposed) Status?.Invoke(error.Message); }
+        catch (Exception error) { if (!disposed) Report(error.Message); }
         finally { agentBusy = false; }
     }
 
-    private async void ShowUsage()
+    internal async void ShowUsage()
     {
         if (usageBusy) return;
         usageBusy = true;
-        try
-        {
-            var usage = await CodexUsage.Read();
-            if (!disposed) Status?.Invoke(usage);
-        }
-        catch (Exception error) { if (!disposed) Status?.Invoke(error.Message); }
-        finally { usageBusy = false; }
+        banner.Show([Strings.Text("正在读取 Codex 用量…")], 7);
+        string[] lines;
+        try { lines = [.. (await CodexUsage.Read()).Select(line => line.ToString())]; }
+        catch (System.IO.IOException error) { lines = [Strings.Text(error.Message)]; }
+        catch (Exception) { lines = [Strings.Text("暂时读不到用量，可在 Codex 设置中查看。")]; }
+        usageBusy = false;
+        if (!disposed) banner.Show([Strings.Text("Codex 用量"), .. lines], 5);
     }
 
-    private void Open(string address)
+    internal void Open(string address)
     {
         try { Process.Start(new ProcessStartInfo(address) { UseShellExecute = true })?.Dispose(); }
-        catch (Exception error) { Status?.Invoke(error.Message); }
+        catch (Exception error) { Report(error.Message); }
     }
 
-    private void MovePointer(ButtonId key, long heldFor)
-    {
-        var distance = 2 + (int)Math.Min(heldFor / 100, 10);
-        output.MoveBy(key == ButtonId.Left ? -distance : key == ButtonId.Right ? distance : 0,
-            key == ButtonId.Up ? -distance : key == ButtonId.Down ? distance : 0);
-    }
-
-    private static bool IsArrow(ButtonId key) => key == ButtonId.Up || key == ButtonId.Down || key == ButtonId.Left || key == ButtonId.Right;
-    private static bool IsVoice(Rule rule) => rule.Action is Actions.Voice or Actions.VoiceLegacy;
-
+    /// Lets go of everything, for example when the screen locks.
     internal void Reset()
     {
-        foreach (var press in presses.Values) press.Release?.Invoke();
-        presses.Clear();
-        lastVoiceTap = 0;
-        StopVoice(true);
-        Pointer = false;
+        EndPointer("飞鼠已退出");
+        ReleasePresses();
+        StopDictation();
+        Switcher.Dismiss();
+        Pressed.Clear();
     }
 
     public void Dispose()
     {
         if (disposed) return;
-        disposed = true;
-        timer.Dispose();
         Reset();
+        disposed = true;
+        timer.Stop();
+        idle.Stop();
         voice.Dispose();
+        voiceOutput.Dispose();
+        indicator.Close();
+        banner.Close();
     }
 }
