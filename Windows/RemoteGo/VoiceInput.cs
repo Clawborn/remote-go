@@ -1,5 +1,4 @@
 using System.IO;
-using System.Buffers.Binary;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using Windows.Devices.Bluetooth;
@@ -171,27 +170,33 @@ internal sealed class VoiceOutput : IDisposable
     }
 }
 
+/// Keeps the remote's Bluetooth voice service connected. The packets themselves are handled by AtvvSession.
 internal sealed class VoiceInput : IDisposable
 {
     private static Guid Uuid(int id) => new($"ab5e000{id}-5a21-4f05-bc7d-af01f617b664");
     private readonly CancellationTokenSource shutdown = new();
     private readonly System.Windows.Threading.DispatcherTimer watchdog = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly SemaphoreSlim writes = new(1);
-    private readonly AtvvDecoder decoder = new();
+    private readonly AtvvSession session = new();
     private BluetoothLEDevice? device;
     private GattDeviceService? service;
     private GattCharacteristic? tx, audio, control;
-    private VoiceFormat? format;
-    private byte? stream, press;
-    private bool wanted, opening, disposed, connecting;
-    private long lastPacket, lastPing, pressedAt;
+    private bool disposed, connecting;
+    private long connectedAt;
     private SynchronizationContext? ui;
-    internal event Action<bool>? Button;
     internal event Action<string>? Status;
-    internal event Action<byte[]>? Samples;
-    internal event Action? Interrupted;
-    internal bool Ready => format != null;
-    internal string? Capabilities { get; private set; }
+    internal event Action<bool>? Button { add => session.Button += value; remove => session.Button -= value; }
+    internal event Action<byte[]>? Samples { add => session.Samples += value; remove => session.Samples -= value; }
+    internal event Action? Interrupted { add => session.Interrupted += value; remove => session.Interrupted -= value; }
+    internal string? Capabilities => session.Capabilities;
+
+    internal VoiceInput()
+    {
+        session.Send += Send;
+        session.Status += message => Status?.Invoke(message);
+    }
+
+    internal void Capture(bool value) => session.Capture(value, Environment.TickCount64);
 
     internal void Start()
     {
@@ -259,7 +264,7 @@ internal sealed class VoiceInput : IDisposable
             await Subscribe(audio);
             if (cancel.IsCancellationRequested) return;
             device.ConnectionStatusChanged += ConnectionChanged;
-            lastPacket = Environment.TickCount64;
+            connectedAt = Environment.TickCount64;
             await Write([0x0a, 1, 0, 0, 3, 3]);
         }
         finally { connecting = false; }
@@ -291,117 +296,20 @@ internal sealed class VoiceInput : IDisposable
         ui?.Post(_ =>
         {
             if (disposed) return;
-            if (sender == control || (sender == audio && format == null && VoiceFormat.Read(bytes) != null))
-                ReceiveControl(bytes);
-            else if (sender == audio && stream != null && format is { } available)
-            {
-                lastPacket = Environment.TickCount64;
-                Samples?.Invoke(decoder.Convert(bytes, available));
-            }
+            if (sender == control) session.Control(bytes, Environment.TickCount64);
+            else if (sender == audio) session.Audio(bytes, Environment.TickCount64);
         }, null);
-    }
-
-    private void ReceiveControl(byte[] bytes)
-    {
-        if (bytes[0] == 0x0b)
-        {
-            format = VoiceFormat.Read(bytes);
-            Capabilities = Convert.ToHexString(bytes);
-            Status?.Invoke(format == null ? "遥控器音频格式不兼容" : "遥控器语音已连接");
-            if (wanted) Request();
-            return;
-        }
-
-        // The remote is already streaming when it reports the button, so note the stream before anyone asks for one.
-        var pressing = bytes.Length >= 4 && bytes[0] == 4 && bytes[1] == 3 && press == null;
-        if (bytes is [4, ..] && stream == null && format is { } available
-            && (!available.Modern ? opening : bytes.Length >= 4 && bytes[2] is 1 or 2 && (opening || bytes[1] is 1 or 3)))
-        {
-            opening = false;
-            stream = available.Modern ? bytes[3] : (byte)0;
-            decoder.Reset(available.Modern ? bytes[2] : available.Codec);
-            lastPing = lastPacket = Environment.TickCount64;
-        }
-        if (pressing)
-        {
-            press = bytes[3];
-            pressedAt = lastPing = Environment.TickCount64;
-            Button?.Invoke(true);
-        }
-        if (bytes is [4, ..] && !wanted) stream = null;
-        if (bytes is [0, 2, ..])
-        {
-            // Letting go ends this stream. Hands-free dictation asks for a new one.
-            stream = null;
-            opening = false;
-            ReleaseButton();
-            if (wanted) Request();
-            return;
-        }
-
-        switch (bytes[0])
-        {
-            case 0x08:
-                if (wanted) Request();
-                break;
-            case 0x00:
-                stream = null;
-                opening = false;
-                if (wanted && bytes is not [0, 4, ..]) Interrupted?.Invoke();
-                break;
-            case 0x0a when stream != null && format?.Modern == true && bytes.Length >= 7 && bytes[1] is 1 or 2:
-                decoder.Synchronize(bytes[1], BinaryPrimitives.ReadInt16BigEndian(bytes.AsSpan(4)), bytes[6]);
-                break;
-            case 0x0c:
-                stream = null;
-                opening = false;
-                if (wanted) Interrupted?.Invoke();
-                break;
-        }
-    }
-
-    internal void Capture(bool value)
-    {
-        wanted = value;
-        if (value) Request();
-        else if ((opening || stream.HasValue) && format is { } available)
-        {
-            Send(available.Close(stream.GetValueOrDefault()));
-            opening = false;
-            stream = null;
-        }
-    }
-
-    private void Request()
-    {
-        if (opening || stream != null || format is not { } available) return;
-        opening = true;
-        lastPacket = Environment.TickCount64;
-        Send(available.Open);
     }
 
     private void Tick()
     {
         var now = Environment.TickCount64;
-        if (!connecting && device != null && format == null && now - lastPacket > 10000)
+        if (!connecting && device != null && !session.Ready && now - connectedAt > 10000)
         {
             Disconnect();
             Status?.Invoke("遥控器语音连接超时，正在重试");
         }
-        else if (press != null && !wanted && now - pressedAt >= 45000)
-            ReleaseButton();
-
-        if ((opening && now - lastPacket > 4000) || (stream != null && now - lastPacket > 2500))
-        {
-            Capture(false);
-            Interrupted?.Invoke();
-            Status?.Invoke("遥控器音频已中断");
-        }
-        if (format?.Modern == true && (stream ?? press) is byte id && now - lastPing >= 2500)
-        {
-            lastPing = now;
-            Send([0x0e, id]);
-        }
+        session.Tick(now);
     }
 
     private async void Send(byte[] bytes)
@@ -429,19 +337,8 @@ internal sealed class VoiceInput : IDisposable
         finally { writes.Release(); }
     }
 
-    private void ReleaseButton()
-    {
-        if (!press.HasValue) return;
-        press = null;
-        Button?.Invoke(false);
-    }
-
     private void Disconnect()
     {
-        var wasConnected = device != null || wanted;
-        wanted = opening = false;
-        format = null;
-        stream = null;
         tx = null;
         if (control != null) control.ValueChanged -= Changed;
         if (audio != null) audio.ValueChanged -= Changed;
@@ -451,8 +348,7 @@ internal sealed class VoiceInput : IDisposable
         service = null;
         device?.Dispose();
         device = null;
-        ReleaseButton();
-        if (wasConnected) Interrupted?.Invoke();
+        session.Disconnect();
     }
 
     public void Dispose()

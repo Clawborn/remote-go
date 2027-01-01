@@ -74,7 +74,7 @@ internal sealed class MainWindow : Window
         controller.Learned += Select;
         SourceInitialized += (_, _) =>
         {
-            var source = (HwndSource)PresentationSource.FromVisual(this);
+            var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)!;
             source.AddHook(Receive);
             Look.Caption(this);
             if (!raw.Start(source.Handle)) controller.Report("Windows 无法注册 HID 输入");
@@ -530,6 +530,7 @@ internal sealed class MainWindow : Window
         {
             var link = new Button { Content = Look.Label(text, 13, color), VerticalAlignment = VerticalAlignment.Center }.Paint(StyleProperty, "Plain");
             link.Click += (_, _) => action();
+            link.Margin = new(0, 0, -5, 0);
             DockPanel.SetDock(link, Dock.Right);
             title.Children.Add(link);
         }

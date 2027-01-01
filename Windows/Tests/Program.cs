@@ -121,6 +121,48 @@ Check(pcm.Length == 8 && BinaryPrimitives.ReadInt16LittleEndian(pcm) == 11, "ATV
 decoder.Reset(1);
 Check(decoder.Convert([0x77,0x77], modern).Length == 16, "8kHz to 16kHz audio");
 
+// Packet order recorded from real G9N9N remotes: the button press starts the stream, and letting go ends it.
+var session = new AtvvSession();
+var sent = new List<string>();
+var heard = 0;
+var interrupted = 0;
+bool? button = null, captureOnPress = true;
+session.Send += bytes => sent.Add(Convert.ToHexString(bytes));
+session.Samples += bytes => heard += bytes.Length;
+session.Interrupted += () => interrupted++;
+session.Button += down => { button = down; if (down && captureOnPress == true) session.Capture(true, 0); };
+session.Control([0x0b, 1, 0, 2, 3, 0, 4, 1, 0, 0x1a], 0);
+Check(session.Ready, "voice session ready");
+session.Control([4, 3, 2, 0x5f], 0);
+Check(button == true && sent.Count == 0, "the press already streams, so nothing is requested");
+session.Audio([1, 2, 3, 4], 10);
+Check(heard == 16, "audio while held");
+session.Tick(2600);
+Check(interrupted == 1, "silence ends the session");
+sent.Clear();
+session.Control([0, 2], 2700);
+Check(button == false, "release");
+session.Control([4, 3, 2, 0x60], 3000);
+session.Audio([1, 2, 3, 4], 3100);
+session.Control([0, 2], 3200);
+Check(sent.SequenceEqual(["0C00"]), "hands-free asks for a new stream after release");
+session.Control([4, 0, 2, 0], 3250);
+session.Audio([1, 2, 3, 4], 3300);
+Check(heard == 48, "hands-free audio continues");
+session.Capture(false, 3400);
+Check(sent[^1] == "0D00", "stop closes the stream");
+session.Control([4, 0, 2, 0], 3500);
+session.Audio([1, 2, 3, 4], 3600);
+Check(heard == 48, "a late reply does not restart audio");
+captureOnPress = false;
+session.Control([4, 3, 2, 0x61], 4000);
+session.Audio([1, 2, 3, 4], 4100);
+Check(button == true && heard == 48, "buttons work without using the microphone");
+session.Control([0, 2], 4200);
+session.Capture(true, 4300);
+session.Control([0x0c, 0x0f, 0xff], 4400);
+Check(interrupted == 2, "refused microphone is reported");
+
 var english = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(EnglishJsonPath()))
     ?? throw new InvalidOperationException("English.json did not parse");
 var sources = Path.Combine(Path.GetDirectoryName(EnglishJsonPath())!, "..", "..", "Windows", "RemoteGo");

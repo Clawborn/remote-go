@@ -82,6 +82,20 @@ internal static class SelfTest
         window.Build();
         await Screen("7-desktop");
 
+        // Menus and dialogs
+        window.Select(ButtonId.Ok);
+        await Task.Delay(200);
+        var choose = Find<Button>(window).First(button => System.Windows.Automation.AutomationProperties.GetName(button).StartsWith("按下时"));
+        choose.RaiseEvent(new(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        await Task.Delay(400);
+        ((MenuItem)choose.ContextMenu!.Items[2]!).IsSubmenuOpen = true;
+        await Screen("11-menu");
+        choose.ContextMenu.IsOpen = false;
+        var dialog = new Dialog(window, "复制预设", "复制当前的整套按键配置。", "保存", "取消", "Agent Coding 副本");
+        dialog.Show();
+        await Screen("12-dialog");
+        dialog.Close();
+
         // Keys and pointer, against a plain window in front
         var box = new TextBox { AcceptsReturn = true, FontSize = 16 };
         int left = 0, right = 0, doubles = 0, wheel = 0;
@@ -189,6 +203,59 @@ internal static class SelfTest
         Check("settings survive a reload", Settings.Load(config) is { Enabled: false, ActiveId: Settings.VideoId });
     }
 
+    private static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var inner in Find<T>(child)) yield return inner;
+        }
+    }
+
+    /// Plays a tone as if it came from the remote, and listens on the recording side of the loopback device.
+    internal static int RunAudio()
+    {
+        var loopback = VoiceOutput.Loopback(VoiceOutput.Devices());
+        Console.WriteLine($"loopback: {loopback?.Name ?? "none"}");
+        if (loopback == null) return 2;
+        using var devices = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+        foreach (var device in devices.EnumerateAudioEndPoints(NAudio.CoreAudioApi.DataFlow.All, NAudio.CoreAudioApi.DeviceState.Active))
+            Console.WriteLine($"{device.DataFlow}: {device.FriendlyName} [{device.DeviceFriendlyName}]");
+        using var output = new VoiceOutput();
+        var sources = new List<string>();
+        output.Changed += (source, error) => sources.Add($"{source}{(error == null ? "" : ": " + error)}");
+        output.Device = loopback.Id;
+        var peak = 0f;
+        var input = devices.EnumerateAudioEndPoints(NAudio.CoreAudioApi.DataFlow.Capture, NAudio.CoreAudioApi.DeviceState.Active)
+            .First(device => device.FriendlyName.Contains("CABLE Output"));
+        using var capture = new NAudio.CoreAudioApi.WasapiCapture(input);
+        capture.DataAvailable += (_, data) =>
+        {
+            for (var i = 0; i + 3 < data.BytesRecorded; i += 4) peak = Math.Max(peak, Math.Abs(BitConverter.ToSingle(data.Buffer, i)));
+        };
+        capture.StartRecording();
+        Thread.Sleep(1000);
+        var silent = peak;
+        output.RemoteActive = true;
+        var phase = 0;
+        for (var packet = 0; packet < 75; packet++)
+        {
+            var bytes = new byte[640];
+            for (var i = 0; i < 320; i++) BitConverter.TryWriteBytes(bytes.AsSpan(i * 2), (short)(8000 * Math.Sin(phase++ * 2 * Math.PI * 440 / 16000)));
+            output.Receive(bytes);
+            Thread.Sleep(20);
+        }
+        var loud = peak;
+        output.RemoteActive = false;
+        Thread.Sleep(800);
+        peak = 0;
+        Thread.Sleep(500);
+        Console.WriteLine($"silent {silent:F3}, remote {loud:F3}, after {peak:F3}; routes: {string.Join(" > ", sources)}");
+        capture.StopRecording();
+        return loud > 0.1 && silent < 0.01 && peak < 0.01 ? 0 : 1;
+    }
+
     private static async Task Picture(Window window, string name)
     {
         await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
@@ -196,11 +263,11 @@ internal static class SelfTest
         var content = (FrameworkElement)window.Content;
         var image = new RenderTargetBitmap((int)(content.ActualWidth * 2), (int)(content.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32);
         var visual = new DrawingVisual();
+        var size = new Rect(0, 0, content.ActualWidth, content.ActualHeight);
         using (var context = visual.RenderOpen())
         {
-            var area = new Rect(0, 0, content.ActualWidth, content.ActualHeight);
-            context.DrawRectangle(window.Background, null, area);
-            context.DrawRectangle(new VisualBrush(content), null, area);
+            context.DrawRectangle(window.Background, null, size);
+            context.DrawRectangle(new VisualBrush(content) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = size }, null, size);
         }
         image.Render(visual);
         var encoder = new PngBitmapEncoder { Frames = { BitmapFrame.Create(image) } };

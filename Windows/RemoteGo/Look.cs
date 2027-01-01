@@ -21,7 +21,7 @@ internal static class Look
         ("Line", "#D3D3D3", "#434345"), ("Control", "#FFFFFF", "#57575A"), ("ControlHover", "#FAFAFA", "#606063"),
         ("ControlDown", "#EDEDED", "#4C4C4F"), ("ControlEdge", "#D2D2D2", "#646467"), ("Field", "#FFFFFF", "#1F1F20"),
         ("SwitchOff", "#CDCDCD", "#58585B"), ("Hover", "#12000000", "#1AFFFFFF"),
-        ("Hud", "#F5F2F2F4", "#F52E2E31"), ("HudEdge", "#22000000", "#30FFFFFF"), ("Menu", "#FAFAFA", "#333336"),
+        ("Hud", "#FDF2F2F4", "#FD2E2E31"), ("HudEdge", "#22000000", "#30FFFFFF"), ("Menu", "#FAFAFA", "#333336"),
         ("Green", "#34C759", "#30D158"), ("Orange", "#F7923B", "#FF9F0A")
     ];
 

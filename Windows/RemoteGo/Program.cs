@@ -13,6 +13,7 @@ internal static class Program
     private static int Main(string[] arguments)
     {
         if (arguments is ["--self-test", var folder]) return SelfTest.Run(folder);
+        if (arguments is ["--audio-test"]) return SelfTest.RunAudio();
         using var instance = new Mutex(true, Instance, out var first);
         using var show = new EventWaitHandle(false, EventResetMode.AutoReset, ShowRequest);
         if (!first)

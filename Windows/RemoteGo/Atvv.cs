@@ -98,3 +98,148 @@ internal sealed class AtvvDecoder
         previous = value;
     }
 }
+
+/// The remote's voice conversation, without any Bluetooth. Times are in milliseconds.
+internal sealed class AtvvSession
+{
+    private readonly AtvvDecoder decoder = new();
+    private VoiceFormat? format;
+    private byte? stream, press;
+    private bool wanted, opening;
+    private long lastPacket, lastPing, pressedAt;
+    internal event Action<byte[]>? Send;
+    internal event Action<bool>? Button;
+    internal event Action<byte[]>? Samples;
+    internal event Action? Interrupted;
+    internal event Action<string>? Status;
+    internal bool Ready => format != null;
+    internal string? Capabilities { get; private set; }
+
+    internal void Capture(bool value, long now)
+    {
+        wanted = value;
+        if (value) Request(now);
+        else if (opening || stream != null)
+        {
+            if (format is { } available) Send?.Invoke(available.Close(stream.GetValueOrDefault()));
+            opening = false;
+            stream = null;
+        }
+    }
+
+    private void Request(long now)
+    {
+        if (opening || stream != null || format is not { } available) return;
+        opening = true;
+        lastPacket = now;
+        Send?.Invoke(available.Open);
+    }
+
+    internal void Audio(byte[] bytes, long now)
+    {
+        if (format is not { } available)
+        {
+            // Some remotes answer the first question on the audio channel.
+            if (VoiceFormat.Read(bytes) != null) Control(bytes, now);
+            return;
+        }
+        if (stream == null) return;
+        lastPacket = now;
+        var samples = decoder.Convert(bytes, available);
+        if (samples.Length > 0) Samples?.Invoke(samples);
+    }
+
+    internal void Control(byte[] bytes, long now)
+    {
+        switch (bytes)
+        {
+            case [0x0b, ..]:
+                format = VoiceFormat.Read(bytes);
+                Capabilities = System.Convert.ToHexString(bytes);
+                Status?.Invoke(format == null ? "遥控器音频格式不兼容" : "遥控器语音已连接");
+                if (wanted) Request(now);
+                break;
+            case [0x08, ..]:
+                if (wanted) Request(now);
+                break;
+            case [0x04, ..]:
+                Started(bytes, now);
+                break;
+            case [0x00, 0x02, ..]:
+                // Letting go of the button ends this stream. Hands-free dictation asks for a new one.
+                stream = null;
+                opening = false;
+                ReleaseButton();
+                if (wanted) Request(now);
+                break;
+            case [0x00, ..]:
+                stream = null;
+                opening = false;
+                if (wanted && bytes is not [0, 4, ..]) Interrupted?.Invoke();
+                break;
+            case [0x0a, 1 or 2, _, _, _, _, _, ..] when stream != null && format?.Modern == true:
+                decoder.Synchronize(bytes[1], BinaryPrimitives.ReadInt16BigEndian(bytes.AsSpan(4)), bytes[6]);
+                break;
+            case [0x0c, ..]:
+                stream = null;
+                opening = false;
+                if (!wanted) break;
+                Status?.Invoke("遥控器拒绝开启麦克风");
+                Interrupted?.Invoke();
+                break;
+        }
+    }
+
+    private void Started(byte[] bytes, long now)
+    {
+        if (format is { } available && stream == null
+            && (available.Modern ? bytes.Length >= 4 && bytes[2] is 1 or 2 && (opening || bytes[1] is 1 or 3) : opening))
+        {
+            opening = false;
+            stream = available.Modern ? bytes[3] : (byte)0;
+            decoder.Reset(available.Modern ? bytes[2] : available.Codec);
+            lastPing = lastPacket = now;
+        }
+        // The remote already streams when it reports the button, so the stream is noted first.
+        if (bytes is [4, 3, _, var id, ..] && press == null)
+        {
+            press = id;
+            pressedAt = lastPing = now;
+            Button?.Invoke(true);
+        }
+        if (!wanted) stream = null;
+    }
+
+    internal void Tick(long now)
+    {
+        if (press != null && !wanted && now - pressedAt >= 45000) ReleaseButton();
+        if ((opening && now - lastPacket > 4000) || (stream != null && now - lastPacket > 2500))
+        {
+            Capture(false, now);
+            Status?.Invoke("遥控器音频已中断");
+            Interrupted?.Invoke();
+        }
+        if (format?.Modern == true && (stream ?? press) is byte id && now - lastPing >= 2500)
+        {
+            lastPing = now;
+            Send?.Invoke([0x0e, id]);
+        }
+    }
+
+    internal void Disconnect()
+    {
+        var active = wanted;
+        wanted = opening = false;
+        format = null;
+        stream = null;
+        ReleaseButton();
+        if (active) Interrupted?.Invoke();
+    }
+
+    private void ReleaseButton()
+    {
+        if (press == null) return;
+        press = null;
+        Button?.Invoke(false);
+    }
+}
