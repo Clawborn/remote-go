@@ -26,10 +26,13 @@ final class AudioHelperService {
     private var shortcutStatus: String?
     private var lastStatus: AudioHelperStatus?
     private var requestingPermission = false
+    private var standalone = false
+    private var nextInstallCheck: TimeInterval = 0
 
     private init(channel: AudioHelperChannel) { self.channel = channel }
 
     static func run(channel: AudioHelperChannel) -> Never {
+        AudioHelperLock.acquire()
         let service = AudioHelperService(channel: channel)
         service.start()
         withExtendedLifetime(service) { RunLoop.main.run() }
@@ -59,8 +62,16 @@ final class AudioHelperService {
 
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let self else { return }
-            if !self.channel.isParentAlive { self.shutdown() }
-            self.expireRemoteLease(at: ProcessInfo.processInfo.systemUptime)
+            let now = ProcessInfo.processInfo.systemUptime
+            if self.standalone {
+                self.exitIfUninstalled(at: now)
+                return
+            }
+            if !self.channel.isParentAlive {
+                self.continueWithoutApp()
+                return
+            }
+            self.expireRemoteLease(at: now)
         }
         leaseTimer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -68,15 +79,36 @@ final class AudioHelperService {
 
     private func receiveMessages() {
         for _ in 0..<64 {
-            guard let message = channel.receive() else { return }
+            guard !standalone, let message = channel.receive() else { return }
             switch message {
             case let .state(state, sentAt): apply(state, sentAt: sentAt)
             case .samples(let samples):
                 expireRemoteLease(at: ProcessInfo.processInfo.systemUptime)
                 if remoteAudioActive { bridge.receive(samples) }
-            case .shutdown: shutdown()
+            case .shutdown: continueWithoutApp()
             }
         }
+    }
+
+    // Dictation apps stay set to the loopback microphone after Remote Go quits or crashes.
+    // Keep feeding it from the Mac microphone, which opens only while an app is reading.
+    private func continueWithoutApp() {
+        guard !standalone else { return }
+        guard !deviceUID.isEmpty else { shutdown() }
+        standalone = true
+        // A socket whose peer has closed stays readable and would spin the run loop.
+        readSource?.cancel()
+        readSource = nil
+        remoteAudioActive = false
+        setShortcuts(hold: nil, toggle: nil, closeToggle: reading)
+        updateRoute()
+        leaseTimer?.tolerance = 0.05
+    }
+
+    private func exitIfUninstalled(at now: TimeInterval) {
+        guard now >= nextInstallCheck else { return }
+        nextInstallCheck = now + 5
+        guard let path = Bundle.main.executablePath, FileManager.default.fileExists(atPath: path) else { shutdown() }
     }
 
     private func apply(_ state: AudioHelperState, sentAt: TimeInterval) {
@@ -212,6 +244,7 @@ final class AudioHelperService {
     }
 
     private func publishStatus(force: Bool = false) {
+        guard !standalone else { return }
         let source: String?
         switch liveSource {
         case .remote: source = "remote"
