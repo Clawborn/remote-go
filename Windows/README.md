@@ -1,6 +1,6 @@
 # Remote Go for Windows
 
-界面、默认按键、飞鼠模式和预设文件都与 macOS 版一致。目前是 Windows 11 预览版。窗口、模拟按键后的动作和声音输出已在 Windows 上测试，**还没有用真实遥控器验收**蓝牙配对、实体按键和说话。
+界面、默认按键、飞鼠模式和预设文件都与 macOS 版一致。目前是 Windows 11 预览版。已在 Windows 11 上用模拟的蓝牙遥控器测试配对和按键，在 Windows Server 2025 上测试通过蓝牙说话，**还没有用实物遥控器验收**。
 
 ## 第一次使用
 
@@ -35,9 +35,9 @@ Remote Go 负责按下听写软件的快捷键，文字由听写软件识别。�
 
 ## 与 macOS 版的差别
 
-- **收不到普通按键**：有些 Windows 11 电脑不会把这款遥控器的方向键、确定键等交给普通应用，语音键不受影响。[同款遥控器的实测记录](https://github.com/zfdang/remote-buddy-windows/blob/main/docs/windows-remote-input.md)用管理员权限修改系统蓝牙进程来绕过，Remote Go 没有这样做。遇到时，请在齿轮菜单里选「复制诊断信息」，附在 [Issue](https://github.com/Clawborn/remote-go/issues) 里。内容只有版本、按键代码和声卡名称。
+- **收不到普通按键**：有些批次的遥控器发出的按键数据比它声明的短，Windows 会直接丢弃，方向键、确定键等都不能用，语音键不受影响。[各批次的格式记录](https://github.com/zfdang/remote-buddy-windows/blob/main/docs/g9n9n-compatibility.md)。绕过它需要用管理员权限修改系统蓝牙进程，Remote Go 没有这样做。遇到时，请在齿轮菜单里选「复制诊断信息」，附在 [Issue](https://github.com/Clawborn/remote-go/issues) 里。内容只有版本、按键代码和声卡名称。
 - **虚拟麦克风**：macOS 版自带 Remote Go Mic，退出后会自动隐藏。Windows 版要借助 VB-CABLE。
-- **系统动作**：Windows 会同时执行音量、静音、主页、返回键自带的动作。Remote Go 会拦下来自遥控器的这些动作，效果还没有用真实遥控器验证。
+- **系统动作**：Windows 会同时执行音量、静音、主页、返回键自带的动作。Remote Go 打开时会拦下来自遥控器的这些动作，暂停时交还给 Windows。
 - Windows 不允许普通应用向以管理员身份运行的窗口发送按键。
 
 ## 构建和自检
