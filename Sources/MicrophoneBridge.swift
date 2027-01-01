@@ -24,6 +24,51 @@ enum RemoteGoMicSetup {
     }
 }
 
+// The driver publishes its device only while its box is acquired. Hiding the device when Remote Go
+// is not running lets dictation apps fall back to their normal microphone by themselves.
+enum RemoteGoMicVisibility {
+    static func show() { _ = set(true) }
+
+    /// For a device scan that follows immediately. Do not call on the main thread, because the
+    /// device list changes asynchronously.
+    static func showAndWait() {
+        guard set(true) else { return }
+        for _ in 0..<40 where MicrophoneDevices.device(uid: MicrophoneDevices.remoteGoMicUID) == nil {
+            usleep(25_000)
+        }
+    }
+
+    /// Returns false if the driver is missing or did not accept the change.
+    static func hide() -> Bool { set(false) }
+
+    private static func set(_ visible: Bool) -> Bool {
+        guard let box = box() else { return false }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioBoxPropertyAcquired,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        let wanted: UInt32 = visible ? 1 : 0
+        var value = wanted
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectSetPropertyData(box, &address, 0, nil, size, &value) == noErr,
+              // Ask the driver itself. This process may not have seen the device list change yet.
+              AudioObjectGetPropertyData(box, &address, 0, nil, &size, &value) == noErr else { return false }
+        return value == wanted
+    }
+
+    private static func box() -> AudioObjectID? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToBox,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        let identifier = "RemoteGoMic_UID" as CFString
+        var uid = Unmanaged.passUnretained(identifier)
+        var box = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let result = withExtendedLifetime(identifier) {
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                UInt32(MemoryLayout.size(ofValue: uid)), &uid, &size, &box)
+        }
+        return result == noErr && box != kAudioObjectUnknown ? box : nil
+    }
+}
+
 enum MicrophoneDevices {
     static let blackHoleUID = "BlackHole2ch_UID"
     static let remoteGoMicUID = "RemoteGoMic_UID"

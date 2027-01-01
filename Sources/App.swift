@@ -1195,10 +1195,14 @@ final class Desk: ObservableObject {
         syncAudioHelper()
     }
 
+    // Once per launch, before the first device scan, so a hidden Remote Go Mic counts as installed.
+    private static let showRemoteGoMic: Void = RemoteGoMicVisibility.showAndWait()
+
     private func refreshLoopbackDevices() {
         guard !refreshingLoopbackDevices else { return }
         refreshingLoopbackDevices = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
+            _ = Self.showRemoteGoMic
             let devices = MicrophoneDevices.loopbacks()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }

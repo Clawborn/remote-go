@@ -27,13 +27,15 @@ final class AudioHelperService {
     private var lastStatus: AudioHelperStatus?
     private var requestingPermission = false
     private var standalone = false
+    private var ownsDevice = false
     private var nextInstallCheck: TimeInterval = 0
 
     private init(channel: AudioHelperChannel) { self.channel = channel }
 
     static func run(channel: AudioHelperChannel) -> Never {
-        AudioHelperLock.acquire()
         let service = AudioHelperService(channel: channel)
+        service.ownsDevice = AudioHelperLock.acquire()
+        if service.ownsDevice { RemoteGoMicVisibility.show() }
         service.start()
         withExtendedLifetime(service) { RunLoop.main.run() }
         service.shutdown()
@@ -68,7 +70,7 @@ final class AudioHelperService {
                 return
             }
             if !self.channel.isParentAlive {
-                self.continueWithoutApp()
+                self.appDidExit()
                 return
             }
             self.expireRemoteLease(at: now)
@@ -85,16 +87,19 @@ final class AudioHelperService {
             case .samples(let samples):
                 expireRemoteLease(at: ProcessInfo.processInfo.systemUptime)
                 if remoteAudioActive { bridge.receive(samples) }
-            case .shutdown: continueWithoutApp()
+            case .shutdown: appDidExit()
             }
         }
     }
 
-    // Dictation apps stay set to the loopback microphone after Remote Go quits or crashes.
-    // Keep feeding it from the Mac microphone, which opens only while an app is reading.
-    private func continueWithoutApp() {
+    // Remote Go quit or crashed. Remote Go Mic disappears, so dictation apps return to their normal
+    // microphone. A third-party loopback such as BlackHole cannot be hidden and would go silent,
+    // so keep feeding it from the Mac microphone, which opens only while an app is reading.
+    private func appDidExit() {
         guard !standalone else { return }
-        guard !deviceUID.isEmpty else { shutdown() }
+        let hidden = ownsDevice && RemoteGoMicVisibility.hide()
+        guard ownsDevice, !deviceUID.isEmpty,
+              !(hidden && deviceUID == MicrophoneDevices.remoteGoMicUID) else { shutdown() }
         standalone = true
         // A socket whose peer has closed stays readable and would spin the run loop.
         readSource?.cancel()
@@ -265,6 +270,7 @@ final class AudioHelperService {
         monitor.stop()
         setShortcuts(hold: nil, toggle: nil, closeToggle: reading)
         bridge.stop()
+        if ownsDevice { _ = RemoteGoMicVisibility.hide() }
         exit(EXIT_SUCCESS)
     }
 }

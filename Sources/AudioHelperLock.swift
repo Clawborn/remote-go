@@ -6,29 +6,30 @@ import Foundation
 enum AudioHelperLock {
     private static var descriptor: Int32 = -1
 
-    /// Takes over from a helper that outlived its app. Returns without the lock if the holder
+    /// Takes over from a helper that outlived its app. Returns false if the holder
     /// still belongs to a running app, which matches running two copies side by side.
-    static func acquire() {
+    static func acquire() -> Bool {
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Remote Go", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = open(folder.appendingPathComponent("audio-helper.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard file >= 0 else { return }
+        guard file >= 0 else { return false }
         descriptor = file
 
         if !lock(file, attempts: 1) {
-            guard let holder = readPID(file), isOrphanedHelper(holder) else { return }
+            guard let holder = readPID(file), isOrphanedHelper(holder) else { return false }
             kill(holder, SIGTERM)
             if !lock(file, attempts: 40) {
                 // CoreAudio calls can block, so a stuck helper may never handle SIGTERM.
-                guard isOrphanedHelper(holder) else { return }
+                guard isOrphanedHelper(holder) else { return false }
                 kill(holder, SIGKILL)
-                guard lock(file, attempts: 20) else { return }
+                guard lock(file, attempts: 20) else { return false }
             }
         }
         let pid = Array(String(getpid()).utf8)
         ftruncate(file, 0)
         _ = pwrite(file, pid, pid.count, 0)
+        return true
     }
 
     private static func lock(_ file: Int32, attempts: Int) -> Bool {
