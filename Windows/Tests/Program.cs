@@ -121,7 +121,7 @@ Check(pcm.Length == 8 && BinaryPrimitives.ReadInt16LittleEndian(pcm) == 11, "ATV
 decoder.Reset(1);
 Check(decoder.Convert([0x77,0x77], modern).Length == 16, "8kHz to 16kHz audio");
 
-// Packet order recorded from real G9N9N remotes: the button press starts the stream, and letting go ends it.
+// Packet order as documented for G9N9N remotes, not recorded here: the button press starts the stream, and letting go ends it.
 var session = new AtvvSession();
 var sent = new List<string>();
 var heard = 0;
