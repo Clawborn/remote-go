@@ -8,7 +8,7 @@
 
 **macOS 运行环境**为 Apple 芯片 Mac、macOS 15 或更高版本，以及支持蓝牙 HID 的 Chromecast 语音遥控器。可用按键取决于遥控器型号和固件。
 
-**Windows 11 预览版** · [下载测试包](https://github.com/Clawborn/remote-go/releases/tag/windows-preview-1) · [使用说明与兼容性](Windows/README.md)
+**Windows 11 预览版** · [下载测试包](https://github.com/Clawborn/remote-go/releases/tag/windows-preview-2) · [使用说明与兼容性](Windows/README.md)
 
 ## 产品短片
 
