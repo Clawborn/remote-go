@@ -392,5 +392,6 @@
   "飞鼠模式下，方向键移动指针，确定短按左击、按住右击，音量键滚动，返回键删除文字。长按信源键 1 秒退出。": "In Pointer Mode, arrows move the pointer. Tap OK to click or hold it to right-click. Volume scrolls and Back deletes text. Hold Input for one second to exit.",
   "窗口已收起，遥控器继续可用。点托盘图标重新打开。": "The window is hidden and the remote keeps working. Click the tray icon to open it again.",
   "当前版本：%@": "Current version: %@",
-  "下载后退出 Remote Go，用新版文件夹替换原来的。预设保存在本机，会继续保留。": "After downloading, quit Remote Go and replace its folder with the new one. Your locally saved presets will be kept."
+  "下载后退出 Remote Go，用新版文件夹替换原来的。预设保存在本机，会继续保留。": "After downloading, quit Remote Go and replace its folder with the new one. Your locally saved presets will be kept.",
+  "这个设备没有对应的录音端，听写软件收不到遥控器的声音。": "This device has no matching microphone, so dictation apps can't hear the remote."
 }

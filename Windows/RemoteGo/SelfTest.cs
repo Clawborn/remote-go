@@ -219,6 +219,7 @@ internal static class SelfTest
         var loopback = VoiceOutput.Loopback(VoiceOutput.Devices());
         Console.WriteLine($"loopback: {loopback?.Name ?? "none"}");
         if (loopback == null) return 2;
+        Console.WriteLine($"microphone: {VoiceOutput.MicrophoneName(loopback.Id)}");
         using var devices = new NAudio.CoreAudioApi.MMDeviceEnumerator();
         foreach (var device in devices.EnumerateAudioEndPoints(NAudio.CoreAudioApi.DataFlow.All, NAudio.CoreAudioApi.DeviceState.Active))
             Console.WriteLine($"{device.DataFlow}: {device.FriendlyName} [{device.DeviceFriendlyName}]");

@@ -131,6 +131,18 @@ internal sealed class VoiceOutput : IDisposable
             .FirstOrDefault(input => input.DeviceFriendlyName == adapter);
     }
 
+    /// The name to pick as the microphone in a dictation app.
+    internal static string? MicrophoneName(string output)
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            using var input = RecordingSide(enumerator, output);
+            return input?.FriendlyName;
+        }
+        catch (System.Runtime.InteropServices.COMException) { return null; }
+    }
+
     private static bool IsListening(string output)
     {
         using var enumerator = new MMDeviceEnumerator();

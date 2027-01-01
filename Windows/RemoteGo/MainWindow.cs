@@ -25,7 +25,7 @@ internal sealed class MainWindow : Window
     private readonly BitmapImage artwork = new();
     private readonly Dictionary<ButtonId, Hotspot> hotspots = new();
     private KeyboardHook? mediaFilter;
-    private ButtonId? selection;
+    private ButtonId? selection = ButtonId.Voice;
     private string? editingApp;
     private AppEntry[] outputs = [];
     private bool building, checkingUpdates;
@@ -487,10 +487,10 @@ internal sealed class MainWindow : Window
             controller.SetVoiceDevice(id.Length == 0 ? null : id);
             RefreshDetails();
         }), fill: true));
-        var name = outputs.FirstOrDefault(device => device.Id == settings.VoiceOutput)?.Name;
-        card.Children.Add(Note(name == null
+        var name = settings.VoiceOutput is { } output ? VoiceOutput.MicrophoneName(output) : null;
+        card.Children.Add(Note(settings.VoiceOutput != null && name == null ? T("这个设备没有对应的录音端，听写软件收不到遥控器的声音。") : name == null
             ? T("在听写软件里设成相同的快捷键。现在由电脑麦克风收音。")
-            : T("在听写软件里设成相同的快捷键，麦克风选 %@。", name.Replace("CABLE Input", "CABLE Output"))));
+            : T("在听写软件里设成相同的快捷键，麦克风选 %@。", name)));
         voiceText = Note("");
         card.Children.Add(voiceText);
 
