@@ -3,7 +3,6 @@ import Foundation
 import Security
 
 struct AudioHelperState: Codable, Equatable {
-    var deviceUID: String
     var remoteAudioActive: Bool
     var heldShortcut: DictationShortcut?
     var toggleShortcut: DictationShortcut?
@@ -11,7 +10,6 @@ struct AudioHelperState: Codable, Equatable {
 }
 
 struct AudioHelperStatus: Codable, Equatable {
-    var deviceUID: String
     var deviceAvailable: Bool
     var reading: Bool
     var source: String?

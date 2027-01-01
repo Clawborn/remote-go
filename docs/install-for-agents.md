@@ -57,7 +57,7 @@ curl --fail --silent --show-error --location --retry 2 \
 
 1. 只有用户需要遥控器收音时，才打开 ZIP 同包内的 `Remote-Go-Mic-*.pkg`。管理员授权由用户在 macOS 安装器中完成。已有可用的 Remote Go Mic，直接选用现有设备。
 2. 在「音频 MIDI 设置」确认出现 **Remote Go Mic**。如果安装器已完成但设备没出现，请用户在方便时重启 Mac 后再检查。
-3. 在 Remote Go 的语音键设置和用户的听写软件里都选 **Remote Go Mic**，并匹配听写快捷键。豆包可以用 **Fn** 长按，免按模式可配置 **Fn＋左 Control**，并在 Remote Go 把同一组合录为双击语音键。按使用功能响应蓝牙或麦克风授权提示。
+3. 保持 Remote Go 打开，在用户的听写软件里把麦克风选为 **Remote Go Mic**，并匹配听写快捷键。退出 Remote Go 后这个麦克风会从列表中消失。豆包可以用 **Fn** 长按，免按模式可配置 **Fn＋左 Control**，并在 Remote Go 把同一组合录为双击语音键。按使用功能响应蓝牙或麦克风授权提示。
 4. 在空白输入框中分别用 Mac 键盘和遥控器试说一句，确认文字出现。系统和其他应用的默认麦克风按用户当前选择使用。
 
 ## 5. 汇报结果

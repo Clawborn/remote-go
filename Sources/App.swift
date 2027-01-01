@@ -33,7 +33,6 @@ final class Desk: ObservableObject {
     @Published private(set) var voiceAudioStatus: InterfaceMessage?
     @Published private(set) var liveMicrophoneSource: MicrophoneBridge.Source?
     @Published private(set) var dictationProfile = DictationProfile.defaults
-    @Published private(set) var loopbackDevices: [MicrophoneDevices.Loopback] = []
     @Published private(set) var dictationDeviceAvailable = false
     @Published private(set) var openingMicSetup = false
     @Published private(set) var checkingForUpdates = false
@@ -119,8 +118,6 @@ final class Desk: ObservableObject {
         voicePressStarted != nil || voiceAudioLatched || voiceAudioTimeout != nil
     }
     private var voiceAudioKeyMonitors: [Any] = []
-    private var refreshingLoopbackDevices = false
-    private var usesAutomaticDictationDevice = true
     private var dictationReading = false
     private var audioHelperStatusKey: String?
     private var remoteShortcutHeld: DictationShortcut?
@@ -139,7 +136,6 @@ final class Desk: ObservableObject {
         if let data = defaults.data(forKey: "dictationProfile"),
            let saved = try? JSONDecoder().decode(DictationProfile.self, from: data) {
             dictationProfile = saved
-            usesAutomaticDictationDevice = false
         }
         selection = .assistant
         hid.onButton = { [weak self] button, down in self?.received(button, down: down) }
@@ -175,7 +171,6 @@ final class Desk: ObservableObject {
             guard let self, self.remoteVoiceAudioActive else { return }
             self.audioHelper.sendAudio(samples)
         }
-        refreshLoopbackDevices()
         if Self.isPreview { return }
         audioHelper.onStatus = { [weak self] status in self?.updateAudioHelperStatus(status) }
         audioHelper.start(state: audioHelperState)
@@ -186,7 +181,6 @@ final class Desk: ObservableObject {
             self?.cancelUsagePress()
             self?.releaseHeldOutputs()
             self?.appSwitcher.dismiss()
-            self?.refreshLoopbackDevices()
         }
         hid.start()
         if ProcessInfo.processInfo.arguments.contains("--enable-mapping") { setActive(true) }
@@ -1179,49 +1173,18 @@ final class Desk: ObservableObject {
         var profile = dictationProfile
         update(&profile)
         guard profile != dictationProfile else { return }
-        let deviceChanged = profile.deviceUID != dictationProfile.deviceUID
         releaseDictationShortcut(closeToggle: true)
         dictationReading = false
         stopVoiceAudio()
         voiceAudioStatus = nil
         audioHelperStatusKey = nil
-        usesAutomaticDictationDevice = false
         dictationProfile = profile
         defaults.set(try? JSONEncoder().encode(profile), forKey: "dictationProfile")
-        if deviceChanged && dictationDeviceAvailable {
-            dictationDeviceAvailable = false
-            refreshVoiceMode()
-        }
         syncAudioHelper()
     }
 
-    // Once per launch, before the first device scan, so a hidden Remote Go Mic counts as installed.
-    private static let showRemoteGoMic: Void = RemoteGoMicVisibility.showAndWait()
-
-    private func refreshLoopbackDevices() {
-        guard !refreshingLoopbackDevices else { return }
-        refreshingLoopbackDevices = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            _ = Self.showRemoteGoMic
-            let devices = MicrophoneDevices.loopbacks()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.refreshingLoopbackDevices = false
-                if self.loopbackDevices != devices { self.loopbackDevices = devices }
-                guard self.usesAutomaticDictationDevice else { return }
-                if devices.contains(where: { $0.id == MicrophoneDevices.remoteGoMicUID }) {
-                    self.usesAutomaticDictationDevice = false
-                } else if devices.contains(where: { $0.id == MicrophoneDevices.blackHoleUID }) {
-                    self.usesAutomaticDictationDevice = false
-                    self.dictationProfile.deviceUID = MicrophoneDevices.blackHoleUID
-                    self.syncAudioHelper()
-                }
-            }
-        }
-    }
-
     private var audioHelperState: AudioHelperState {
-        AudioHelperState(deviceUID: dictationProfile.deviceUID, remoteAudioActive: remoteVoiceAudioActive,
+        AudioHelperState(remoteAudioActive: remoteVoiceAudioActive,
                          heldShortcut: remoteShortcutHeld, toggleShortcut: toggleShortcut,
                          closeToggle: closeRemoteToggle)
     }
@@ -1245,7 +1208,6 @@ final class Desk: ObservableObject {
             voiceAudioStatus = "听写音频服务未连接"
             return
         }
-        guard report.deviceUID == dictationProfile.deviceUID else { return }
         if report.remoteLeaseExpired {
             releaseDictationShortcut(closeToggle: false)
             stopVoiceAudio()
@@ -1259,7 +1221,6 @@ final class Desk: ObservableObject {
         }
         if dictationDeviceAvailable != report.deviceAvailable {
             dictationDeviceAvailable = report.deviceAvailable
-            refreshLoopbackDevices()
             refreshVoiceMode()
         }
         let source: MicrophoneBridge.Source?
@@ -1589,7 +1550,7 @@ struct DeskView: View {
         VStack(alignment: .leading, spacing: 10) {
             Label(ui("设置遥控器麦克风"), systemImage: "mic.badge.plus")
                 .font(.callout.weight(.medium))
-            Text(ui("安装 Remote Go Mic 后，在这里和听写软件中选择同一个麦克风。"))
+            Text(ui("安装后，在听写软件里把麦克风选为 Remote Go Mic。"))
                 .font(.callout).foregroundStyle(.secondary)
             Button(ui(desk.openingMicSetup ? "正在查找安装包…" : "获取 Remote Go Mic…"),
                    action: desk.showMicrophoneSetup)
@@ -1634,21 +1595,12 @@ struct DeskView: View {
                     }
                 }
             }
-            Picker(ui("虚拟麦克风"), selection: Binding(
-                get: { desk.dictationProfile.deviceUID },
-                set: { device in desk.updateDictationProfile { $0.deviceUID = device } }
-            )) {
-                if !desk.loopbackDevices.contains(where: { $0.id == desk.dictationProfile.deviceUID }) {
-                    Text(desk.dictationProfile.deviceUID == MicrophoneDevices.remoteGoMicUID
-                         ? ui("Remote Go Mic（未连接）")
-                         : desk.dictationProfile.deviceUID == MicrophoneDevices.blackHoleUID
-                            ? ui("BlackHole 2ch（未连接）") : ui("所选设备未连接"))
-                        .tag(desk.dictationProfile.deviceUID)
-                }
-                ForEach(desk.loopbackDevices) { device in Text(device.name).tag(device.id) }
+            HStack {
+                Text(verbatim: "Remote Go Mic")
+                Spacer()
+                Text(ui(desk.dictationDeviceAvailable ? "已连接" : "未连接")).foregroundStyle(.secondary)
             }
-            .id(desk.interfaceLanguage)
-            Text(ui("在听写软件里设成相同的快捷键和麦克风。"))
+            Text(ui("在听写软件里设成相同的快捷键，麦克风选 Remote Go Mic。"))
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -2292,8 +2244,13 @@ final class DeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             precondition(rightControl.event(down: true)?.type == .flagsChanged)
             precondition(rightControl.event(down: true)?.flags.rawValue == CGEventFlags.maskControl.rawValue | 0x2000)
             precondition(rightControl.event(down: false)?.flags.contains(.maskControl) == false)
-            let customDictation = DictationProfile(shortcut: shortcut, mode: .toggle, deviceUID: "vRemoteDr2ch_UID")
+            let customDictation = DictationProfile(shortcut: shortcut, mode: .toggle)
             let profileData = try! JSONEncoder().encode(customDictation)
+            // Profiles saved by 1.5.34 and earlier also name a loopback device.
+            var olderProfile = try! JSONSerialization.jsonObject(with: profileData) as! [String: Any]
+            olderProfile["deviceUID"] = "BlackHole2ch_UID"
+            let olderData = try! JSONSerialization.data(withJSONObject: olderProfile)
+            precondition((try? JSONDecoder().decode(DictationProfile.self, from: olderData)) == customDictation)
             precondition((try? JSONDecoder().decode(DictationProfile.self, from: profileData)) == customDictation)
             precondition(customDictation.doubleTapShortcut == nil)
             let handsFree = DictationShortcut.fnLeftControl
@@ -2635,7 +2592,7 @@ final class DeskDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 3, devices: [usbMic, builtIn]) == 3)
             precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 4, devices: [usbMic, headset]) == 4)
             precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 4, devices: [usbMic, headset, builtIn]) == 3)
-            let blackHole = mic(5, MicrophoneDevices.blackHoleUID, "BlackHole 2ch", kAudioDeviceTransportTypeVirtual)
+            let blackHole = mic(5, "BlackHole2ch_UID", "BlackHole 2ch", kAudioDeviceTransportTypeVirtual)
             precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 5, devices: [blackHole, remoteGo]) == nil)
             precondition(MicrophoneDevices.chooseComputerInput(defaultInput: 99, devices: [remoteGo, builtIn]) == 3)
             precondition(MicrophoneDevices.chooseComputerInput(defaultInput: nil, devices: [remoteGo, builtIn]) == 3)

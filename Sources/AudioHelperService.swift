@@ -12,7 +12,6 @@ final class AudioHelperService {
     private var leaseTimer: Timer?
     private var lastStateTime: TimeInterval?
     private var remoteLeaseExpired = false
-    private var deviceUID = ""
     private var deviceAvailable = false
     private var reading = false
     private var remoteAudioActive = false
@@ -26,9 +25,7 @@ final class AudioHelperService {
     private var shortcutStatus: String?
     private var lastStatus: AudioHelperStatus?
     private var requestingPermission = false
-    private var standalone = false
     private var ownsDevice = false
-    private var nextInstallCheck: TimeInterval = 0
 
     private init(channel: AudioHelperChannel) { self.channel = channel }
 
@@ -56,6 +53,8 @@ final class AudioHelperService {
         readSource = source
         source.resume()
 
+        monitorDevice()
+
         signal(SIGTERM, SIG_IGN)
         let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         termination.setEventHandler { [weak self] in self?.shutdown() }
@@ -65,14 +64,7 @@ final class AudioHelperService {
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let self else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            if self.standalone {
-                self.exitIfUninstalled(at: now)
-                return
-            }
-            if !self.channel.isParentAlive {
-                self.appDidExit()
-                return
-            }
+            if !self.channel.isParentAlive { self.shutdown() }
             self.expireRemoteLease(at: now)
         }
         leaseTimer = timer
@@ -81,39 +73,15 @@ final class AudioHelperService {
 
     private func receiveMessages() {
         for _ in 0..<64 {
-            guard !standalone, let message = channel.receive() else { return }
+            guard let message = channel.receive() else { return }
             switch message {
             case let .state(state, sentAt): apply(state, sentAt: sentAt)
             case .samples(let samples):
                 expireRemoteLease(at: ProcessInfo.processInfo.systemUptime)
                 if remoteAudioActive { bridge.receive(samples) }
-            case .shutdown: appDidExit()
+            case .shutdown: shutdown()
             }
         }
-    }
-
-    // Remote Go quit or crashed. Remote Go Mic disappears, so dictation apps return to their normal
-    // microphone. A third-party loopback such as BlackHole cannot be hidden and would go silent,
-    // so keep feeding it from the Mac microphone, which opens only while an app is reading.
-    private func appDidExit() {
-        guard !standalone else { return }
-        let hidden = ownsDevice && RemoteGoMicVisibility.hide()
-        guard ownsDevice, !deviceUID.isEmpty,
-              !(hidden && deviceUID == MicrophoneDevices.remoteGoMicUID) else { shutdown() }
-        standalone = true
-        // A socket whose peer has closed stays readable and would spin the run loop.
-        readSource?.cancel()
-        readSource = nil
-        remoteAudioActive = false
-        setShortcuts(hold: nil, toggle: nil, closeToggle: reading)
-        updateRoute()
-        leaseTimer?.tolerance = 0.05
-    }
-
-    private func exitIfUninstalled(at now: TimeInterval) {
-        guard now >= nextInstallCheck else { return }
-        nextInstallCheck = now + 5
-        guard let path = Bundle.main.executablePath, FileManager.default.fileExists(atPath: path) else { shutdown() }
     }
 
     private func apply(_ state: AudioHelperState, sentAt: TimeInterval) {
@@ -129,7 +97,6 @@ final class AudioHelperService {
             return
         }
         remoteLeaseExpired = false
-        if state.deviceUID != deviceUID { monitorDevice(state.deviceUID) }
         remoteAudioActive = state.remoteAudioActive
         setShortcuts(hold: state.heldShortcut, toggle: state.toggleShortcut, closeToggle: state.closeToggle)
         updateRoute()
@@ -171,11 +138,8 @@ final class AudioHelperService {
         }
     }
 
-    private func monitorDevice(_ uid: String) {
-        deviceUID = uid
-        deviceAvailable = false
-        reading = false
-        monitor.start(deviceUID: uid, onAvailabilityChange: { [weak self] available in
+    private func monitorDevice() {
+        monitor.start(onAvailabilityChange: { [weak self] available in
             guard let self else { return }
             self.deviceAvailable = available
             self.updateRoute()
@@ -208,10 +172,10 @@ final class AudioHelperService {
 
     private func startOutput() -> Bool {
         do {
-            try bridge.start(deviceUID: deviceUID)
+            try bridge.start()
             return true
         } catch {
-            audioStatus = "无法连接所选虚拟麦克风"
+            audioStatus = "无法连接 Remote Go Mic"
             return false
         }
     }
@@ -249,14 +213,13 @@ final class AudioHelperService {
     }
 
     private func publishStatus(force: Bool = false) {
-        guard !standalone else { return }
         let source: String?
         switch liveSource {
         case .remote: source = "remote"
         case .computer: source = "computer"
         case nil: source = nil
         }
-        let status = AudioHelperStatus(deviceUID: deviceUID, deviceAvailable: deviceAvailable,
+        let status = AudioHelperStatus(deviceAvailable: deviceAvailable,
                                        reading: reading, source: source, status: shortcutStatus ?? audioStatus,
                                        remoteLeaseExpired: remoteLeaseExpired)
         guard force || status != lastStatus else { return }
@@ -264,13 +227,15 @@ final class AudioHelperService {
         channel.sendStatus(status)
     }
 
+    // Also runs when Remote Go quits or crashes. Remote Go Mic disappears, so dictation apps return
+    // to their normal microphone.
     private func shutdown() -> Never {
         readSource?.cancel()
         leaseTimer?.invalidate()
         monitor.stop()
         setShortcuts(hold: nil, toggle: nil, closeToggle: reading)
         bridge.stop()
-        if ownsDevice { _ = RemoteGoMicVisibility.hide() }
+        if ownsDevice { RemoteGoMicVisibility.hide() }
         exit(EXIT_SUCCESS)
     }
 }

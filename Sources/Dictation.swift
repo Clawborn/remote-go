@@ -12,10 +12,9 @@ enum DictationMode: String, Codable, CaseIterable {
 struct DictationProfile: Codable, Equatable {
     var shortcut: DictationShortcut
     var mode: DictationMode
-    var deviceUID: String
     var doubleTapShortcut: DictationShortcut? = nil
 
-    static let defaults = Self(shortcut: .fn, mode: .hold, deviceUID: MicrophoneDevices.remoteGoMicUID)
+    static let defaults = Self(shortcut: .fn, mode: .hold)
 }
 
 struct DictationShortcut: Codable, Equatable {

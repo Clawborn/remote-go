@@ -49,7 +49,7 @@ Mac 版飞鼠模式中，方向环移动指针，确定键短按左击、双击�
 
 ## 语音听写
 
-1. 安装 [Remote Go Mic](Driver/RemoteGoMic/README.md)。在 Remote Go 的语音键设置和听写软件的麦克风设置中，都选 **Remote Go Mic**。已有 BlackHole 2ch 的用户也可以选择该设备。
+1. 安装 [Remote Go Mic](Driver/RemoteGoMic/README.md)。在听写软件的麦克风设置中选 **Remote Go Mic**。
 2. 将 Remote Go 的语音快捷键与听写软件匹配。用豆包时，可将「长按模式」设为 **Fn**，「免按模式」设为 **Fn＋左 Control**。在 Remote Go 勾选「双击语音键」后，点右侧按钮录入免按快捷键。
 3. 遥控器长按时用遥控器麦克风，Mac 键盘触发时用电脑麦克风。首次使用时，根据提示允许 Remote Go 访问麦克风。
 4. 遥控器持续听写最多 30 分钟。松手或再次按键可以提前结束。退出 Remote Go 后，可在听写软件里改选 Mac 内建麦克风。
@@ -80,4 +80,4 @@ open './dist/Remote Go.app'
 
 ## 权限与数据
 
-改键依赖 macOS 的辅助功能与输入监控。遥控器音频通过蓝牙接收，Remote Go 把音频送到所选的回环麦克风，由听写软件转写。辅助功能、蓝牙和麦克风按功能授权。预设和最近的 Codex 会话 ID 保存在本机。用量面板通过已安装的 Codex CLI 查询当前账户配额。
+改键依赖 macOS 的辅助功能与输入监控。遥控器音频通过蓝牙接收，Remote Go 把音频送到 Remote Go Mic，由听写软件转写。辅助功能、蓝牙和麦克风按功能授权。预设和最近的 Codex 会话 ID 保存在本机。用量面板通过已安装的 Codex CLI 查询当前账户配额。

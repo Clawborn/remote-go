@@ -27,31 +27,17 @@ enum RemoteGoMicSetup {
 // The driver publishes its device only while its box is acquired. Hiding the device when Remote Go
 // is not running lets dictation apps fall back to their normal microphone by themselves.
 enum RemoteGoMicVisibility {
-    static func show() { _ = set(true) }
+    static func show() { set(true) }
 
-    /// For a device scan that follows immediately. Do not call on the main thread, because the
-    /// device list changes asynchronously.
-    static func showAndWait() {
-        guard set(true) else { return }
-        for _ in 0..<40 where MicrophoneDevices.device(uid: MicrophoneDevices.remoteGoMicUID) == nil {
-            usleep(25_000)
-        }
-    }
+    static func hide() { set(false) }
 
-    /// Returns false if the driver is missing or did not accept the change.
-    static func hide() -> Bool { set(false) }
-
-    private static func set(_ visible: Bool) -> Bool {
-        guard let box = box() else { return false }
+    private static func set(_ visible: Bool) {
+        guard let box = box() else { return }
         var address = AudioObjectPropertyAddress(mSelector: kAudioBoxPropertyAcquired,
             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        let wanted: UInt32 = visible ? 1 : 0
-        var value = wanted
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        guard AudioObjectSetPropertyData(box, &address, 0, nil, size, &value) == noErr,
-              // Ask the driver itself. This process may not have seen the device list change yet.
-              AudioObjectGetPropertyData(box, &address, 0, nil, &size, &value) == noErr else { return false }
-        return value == wanted
+        var value: UInt32 = visible ? 1 : 0
+        let result = AudioObjectSetPropertyData(box, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
+        if result != noErr { NSLog("Remote Go Mic could not be %@: %d", visible ? "shown" : "hidden", result) }
     }
 
     private static func box() -> AudioObjectID? {
@@ -70,9 +56,8 @@ enum RemoteGoMicVisibility {
 }
 
 enum MicrophoneDevices {
-    static let blackHoleUID = "BlackHole2ch_UID"
     static let remoteGoMicUID = "RemoteGoMic_UID"
-    static var loopback: AudioDeviceID? { device(uid: blackHoleUID) }
+    static var remoteGoMic: AudioDeviceID? { device(uid: remoteGoMicUID) }
 
     struct InputDevice: Equatable {
         let id: AudioDeviceID
@@ -82,10 +67,9 @@ enum MicrophoneDevices {
         let hasInput: Bool
     }
 
-    static func chooseComputerInput(defaultInput: AudioDeviceID?, devices: [InputDevice],
-                                    excludedUIDs: Set<String> = []) -> AudioDeviceID? {
+    static func chooseComputerInput(defaultInput: AudioDeviceID?, devices: [InputDevice]) -> AudioDeviceID? {
         func blocked(_ device: InputDevice) -> Bool {
-            excludedUIDs.contains(device.uid) || device.uid == remoteGoMicUID || device.uid == blackHoleUID
+            device.uid == remoteGoMicUID
                 || ["BlackHole", "vRemoteDr", "SayAll", "MiRemoteV"].contains { device.name.hasPrefix($0) }
                 || device.transport == kAudioDeviceTransportTypeVirtual
         }
@@ -117,27 +101,6 @@ enum MicrophoneDevices {
     }
 
     private static let system = AudioObjectID(kAudioObjectSystemObject)
-
-    struct Loopback: Identifiable, Equatable {
-        let id: String
-        let name: String
-    }
-
-    static func loopbacks() -> [Loopback] {
-        objectIDs(system, selector: kAudioHardwarePropertyDevices).compactMap { id in
-            guard let uid = stringProperty(id, selector: kAudioDevicePropertyDeviceUID),
-                  let name = stringProperty(id, selector: kAudioObjectPropertyName),
-                  !objectIDs(id, selector: kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput).isEmpty,
-                  !objectIDs(id, selector: kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput).isEmpty else {
-                return nil
-            }
-            let known = uid == remoteGoMicUID || ["BlackHole", "vRemoteDr", "SayAll", "MiRemoteV"]
-                .contains { name.hasPrefix($0) }
-            guard known || uint32Property(id, selector: kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeVirtual
-            else { return nil }
-            return Loopback(id: uid, name: name)
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
 
     static func externalProcessIsReading(device: AudioDeviceID) -> Bool {
         objectIDs(system, selector: kAudioHardwarePropertyProcessObjectList).contains { process in
@@ -233,7 +196,7 @@ final class DictationAudioMonitor {
     private var timer: DispatchSourceTimer?
     private var generation = UUID()
 
-    func start(deviceUID: String, onAvailabilityChange: @escaping (Bool) -> Void,
+    func start(onAvailabilityChange: @escaping (Bool) -> Void,
                onChange: @escaping (Bool) -> Void) {
         stop()
         let generation = self.generation
@@ -242,7 +205,7 @@ final class DictationAudioMonitor {
         var wasReading = false
         timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(15))
         timer.setEventHandler { [weak self] in
-            let loopback = MicrophoneDevices.device(uid: deviceUID)
+            let loopback = MicrophoneDevices.remoteGoMic
             let available = loopback != nil
             let reading = loopback.map(MicrophoneDevices.externalProcessIsReading(device:)) ?? false
             let availabilityChanged = wasAvailable != available
@@ -303,9 +266,9 @@ final class MicrophoneBridge {
     var isRunning: Bool { output != nil }
     var isCapturingComputer: Bool { computerCaptureID != nil }
 
-    func start(deviceUID: String = MicrophoneDevices.blackHoleUID) throws {
+    func start() throws {
         stop()
-        guard let device = MicrophoneDevices.device(uid: deviceUID) else { throw BridgeError.driverMissing }
+        guard let device = MicrophoneDevices.remoteGoMic else { throw BridgeError.driverMissing }
         guard let rate = MicrophoneDevices.loopbackOutputRate(device) else { throw BridgeError.outputUnavailable }
         let output = LoopbackOutput(device: device, sampleRate: rate)
         try output.start()

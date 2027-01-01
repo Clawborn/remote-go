@@ -23,10 +23,10 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>读取遥控器语音键事件，并在听写时将遥控器的音频发送给所选虚拟麦克风。</string>
+	<string>读取遥控器语音键事件，并在听写时将遥控器的音频发送给 Remote Go Mic。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>听写软件读取所选虚拟麦克风时，将 Mac 内建麦克风的音频送给它。</string>
+	<string>听写软件读取 Remote Go Mic 时，将 Mac 内建麦克风的音频送给它。</string>
 </dict>
 </plist>
