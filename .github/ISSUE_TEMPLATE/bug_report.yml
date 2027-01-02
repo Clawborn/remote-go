@@ -1,0 +1,30 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes: { label: Remote Go version or commit, placeholder: "1.5.32" }
+    validations: { required: true }
+  - type: dropdown
+    id: platform
+    attributes: { label: Platform, options: [macOS, Windows (preview)] }
+    validations: { required: true }
+  - type: input
+    id: os
+    attributes: { label: OS version, placeholder: "macOS 15.5 / Windows 11 24H2" }
+    validations: { required: true }
+  - type: input
+    id: remote
+    attributes: { label: Remote model, placeholder: "Chromecast with Google TV voice remote" }
+  - type: textarea
+    id: steps
+    attributes: { label: Steps to reproduce, description: "Which key, which preset, which target app (Codex / Claude / other)." }
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: Expected vs actual }
+    validations: { required: true }
+  - type: textarea
+    id: selftest
+    attributes: { label: Self-test output, description: 'macOS: run "Remote Go.app/Contents/MacOS/RemoteDesk" --self-test and paste the output.', render: text }
